@@ -76,6 +76,8 @@ export const usePayrollForm = (initialData) => {
       // paid, e.g. 12 Aug ₹2,000 · 18 Aug ₹3,500 · 20 Aug ₹4,199.42.
       // All amounts empty = pay the full amount due, dated on the first row.
       payments: [newPaymentRow()],
+      // Month to deduct any extra (above salary) payment from.
+      excessPeriod: "",
       // How much of the staff member's outstanding advance to recover from
       // this month's salary — chosen by the admin (empty = 0, nothing).
       advanceDeduction: "",
@@ -358,7 +360,11 @@ export const usePayrollForm = (initialData) => {
         // Empty amounts = "pay the full total", so the payment keeps
         // following the total when the admin changes the advance or allowances.
         setField("payments", [newPaymentRow()]);
-        setField("advanceDeduction", "");
+        setField(
+          "advanceDeduction",
+          data.scheduledAdvanceDeduction > 0 ? String(data.scheduledAdvanceDeduction) : "",
+        );
+        setField("excessPeriod", "");
       }
     } catch (err) {
       showToast(
@@ -512,11 +518,10 @@ export const usePayrollForm = (initialData) => {
   }, [payFullByDefault, amountDue, paymentRows, today]);
 
   const paidNow = round2(paymentsToSend.reduce((s, p) => s + p.amount, 0));
+  const excessAmount = Math.max(0, round2(paidNow - amountDue));
   const paymentsError = paymentRowErrors.some((e) => e.amount || e.date)
     ? "Fix the highlighted payment rows"
-    : paidNow > amountDue + 0.009
-      ? `Payments add up to ${money(paidNow)} but only ${money(amountDue)} is due`
-      : periodMode === "partial" && paidNow <= 0
+    : periodMode === "partial" && paidNow <= 0
         ? "Enter the amount paid"
         : "";
 
@@ -591,6 +596,7 @@ export const usePayrollForm = (initialData) => {
       await payrollService.update(existingRecord._id, {
         // Each payment with the date it was actually paid.
         additionalPayments: paymentsToSend,
+        ...(excessAmount > 0 && { excessRecoveryPeriod: form.excessPeriod }),
         paymentMethod: form.paymentMethod,
         paymentNote: form.remarks?.trim() || undefined,
       });
@@ -620,6 +626,8 @@ export const usePayrollForm = (initialData) => {
     form.paymentMethod,
     form.remarks,
     form.period,
+    form.excessPeriod,
+    excessAmount,
     setIsSubmitting,
   ]);
 
@@ -673,6 +681,7 @@ export const usePayrollForm = (initialData) => {
           ...(isEdit
             ? paymentsToSend.length && { additionalPayments: paymentsToSend }
             : { payments: paymentsToSend }),
+          ...(excessAmount > 0 && { excessRecoveryPeriod: form.excessPeriod }),
           ...(canEditAdvance && { advanceDeduction }),
           paymentMethod: form.paymentMethod,
           bankAccount: form.bankAccount,
@@ -692,7 +701,9 @@ export const usePayrollForm = (initialData) => {
       } catch (err) {
         showToast(
           "error",
-          err.response?.data?.message || "Failed to save payroll",
+          err.response?.data?.error ||
+            err.response?.data?.message ||
+            "Failed to save payroll",
         );
         return false;
       } finally {
@@ -712,6 +723,7 @@ export const usePayrollForm = (initialData) => {
       advanceError,
       canEditAdvance,
       advanceDeduction,
+      excessAmount,
     ],
   );
 
@@ -758,6 +770,7 @@ export const usePayrollForm = (initialData) => {
     paymentRowErrors,
     paymentsError,
     paidNow,
+    excessAmount,
     amountDue,
     alreadyPaid,
     payFullByDefault,

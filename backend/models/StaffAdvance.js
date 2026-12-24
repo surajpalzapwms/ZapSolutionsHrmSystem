@@ -40,6 +40,12 @@ const staffAdvanceSchema = new mongoose.Schema(
       enum: ["pending", "approved", "rejected", "repaid"],
       default: "pending",
     },
+    // "YYYY-MM" the admin chose to recover this advance from (set for extra
+    // money paid on a salary). Empty = normal advance, recoverable from the
+    // month it was given.
+    recoverPeriod: String,
+    // Payroll on which the extra money was paid.
+    sourcePayrollId: { type: mongoose.Schema.Types.ObjectId, ref: "Payroll" },
     repaidAmount: {
       type: Number,
       default: 0,

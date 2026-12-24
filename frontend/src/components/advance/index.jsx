@@ -18,6 +18,7 @@ const Advance = () => {
   const {
     loading,
     currentData,
+    totalStaff,
     totalPages,
     currentPage,
     setCurrentPage,
@@ -92,7 +93,7 @@ const Advance = () => {
         {!isMobileView && (
           <div className="flex items-center gap-4">
             <span className="bg-blue-100 text-blue-800 px-3 py-1 rounded-full text-sm font-medium">
-              Total: {currentData.length}
+              Total: {totalStaff}
             </span>
             <SearchBar
               value={searchTerm}
@@ -130,7 +131,7 @@ const Advance = () => {
         <Spinner />
       ) : (
         <AdvanceList
-          advances={currentData}
+          groups={currentData}
           selected={selected}
           toggleSelect={toggleSelect}
           toggleSelectAll={toggleSelectAll}

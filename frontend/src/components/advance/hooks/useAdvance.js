@@ -1,11 +1,15 @@
 // src/components/advance/hooks/useAdvance.js
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { advanceService } from "../../../services/advanceService";
 import { useModal } from "../../../hooks/useModal";
 import { usePagination } from "../../../hooks/usePagination";
 import { useSearch } from "../../../hooks/useSearch";
 import { showToast } from "../../../utils/toast";
 import { ITEMS_PER_PAGE } from "../../../utils/constants";
+import { groupAdvances } from "../advanceGroups";
+
+// Search looks at the staff name and the reasons of any of their advances.
+const SEARCH_FIELDS = ["employeeName", "reasons"];
 
 export const useAdvance = () => {
   const [advances, setAdvances] = useState([]);
@@ -32,27 +36,45 @@ export const useAdvance = () => {
     fetchAdvances();
   }, [fetchAdvances]);
 
-  const { searchTerm, setSearchTerm, filteredData } = useSearch(advances, [
-    "employeeName",
-    "reason",
-  ]);
+  // BUGFIX: group into ONE row per staff member BEFORE search and
+  // pagination. Pages used to be cut from the raw advance records and then
+  // grouped page by page, so someone with advances on both sides of a page
+  // break (Akash Kumar) showed up on page 1 and page 2 with split totals.
+  const groups = useMemo(() => groupAdvances(advances), [advances]);
+
+  const { searchTerm, setSearchTerm, filteredData } = useSearch(groups, SEARCH_FIELDS);
 
   const { currentPage, setCurrentPage, totalPages, currentData } = usePagination(
     filteredData,
     ITEMS_PER_PAGE.ADVANCE
   );
 
-  const toggleSelect = useCallback((row) => {
-    setSelected((prev) =>
-      prev.some((s) => s.id === row._id)
-        ? prev.filter((s) => s.id !== row._id)
-        : [...prev, { id: row._id }]
-    );
+  // New search → back to page 1; list got shorter (delete) → stay in range.
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm, setCurrentPage]);
+  useEffect(() => {
+    if (currentPage > totalPages) setCurrentPage(totalPages);
+  }, [currentPage, totalPages, setCurrentPage]);
+
+  // Selection holds individual advance ids as { id } (the shape the Table
+  // and deleteSelected use). Ticking a staff row selects all their advances.
+  const toggleSelect = useCallback((group) => {
+    const ids = (group?.records || []).map((r) => r._id);
+    if (!ids.length) return;
+    setSelected((prev) => {
+      const have = new Set(prev.map((s) => s.id));
+      const allSelected = ids.every((id) => have.has(id));
+      if (allSelected) return prev.filter((s) => !ids.includes(s.id));
+      return [...prev, ...ids.filter((id) => !have.has(id)).map((id) => ({ id }))];
+    });
   }, []);
 
   const toggleSelectAll = useCallback(
     (checked) => {
-      setSelected(checked ? currentData.map((r) => ({ id: r._id })) : []);
+      setSelected(
+        checked ? currentData.flatMap((g) => g.records.map((r) => ({ id: r._id }))) : []
+      );
     },
     [currentData]
   );
@@ -98,6 +120,8 @@ export const useAdvance = () => {
   return {
     loading,
     currentData,
+    // Number of staff rows matching the search (all pages).
+    totalStaff: filteredData.length,
     totalPages,
     currentPage,
     setCurrentPage,

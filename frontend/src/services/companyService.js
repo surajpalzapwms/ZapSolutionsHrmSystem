@@ -15,6 +15,9 @@ export const companyService = {
   list: () => api.get("/api/company"),
   create: (data) => api.post("/api/company", data),
   update: (id, data) => api.put(`/api/company/${id}`, data),
+  // What deleting a company would remove (record counts per collection).
+  deletePreview: (id) => api.get(`/api/company/${id}/delete-preview`),
+  // Deletes the company AND all of its data. Cannot be undone.
   remove: (id) => api.delete(`/api/company/${id}`),
   admins: (id) => api.get(`/api/company/${id}/admins`),
   // Signed login link that fills in the company admin's e-mail + password.
@@ -24,6 +27,8 @@ export const companyService = {
   adminInvites: (id) => api.get(`/api/company/${id}/admin-invites`),
   createAdminInvite: (id, data) => api.post(`/api/company/${id}/admin-invites`, data),
   cancelAdminInvite: (id, inviteId) => api.delete(`/api/company/${id}/admin-invites/${inviteId}`),
+  // Super admin: username + password of every login, all companies.
+  credentials: () => api.get("/api/company/credentials"),
   // Super admin: the network address this computer comes from (office Wi-Fi).
   myNetwork: () => api.get("/api/company/my-network"),
 };

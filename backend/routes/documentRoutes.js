@@ -15,6 +15,15 @@ import {
   getUserPhotoFile,
   getDocumentFile,
 } from "../controllers/documentController.js";
+import {
+  getMySaudiDocuments,
+  uploadMySaudiDocument,
+  getStaffSaudiDocuments,
+  saveStaffSaudiDocument,
+  deleteStaffSaudiDocument,
+  getSaudiDocumentAlerts,
+  getSaudiDocumentFile,
+} from "../controllers/saudiDocumentController.js";
 
 const router = express.Router();
 
@@ -22,6 +31,7 @@ const router = express.Router();
 router.get("/photo/:staffId", getPhotoFile);
 router.get("/user-photo/:userId", getUserPhotoFile);
 router.get("/file/:docId", getDocumentFile);
+router.get("/saudi-file/:docId/:side", getSaudiDocumentFile);
 
 router.use(protect);
 
@@ -35,5 +45,14 @@ router.get("/summary", allowAdminOnly, getDocumentSummary);
 router.get("/staff/:staffId", allowAdminOnly, getStaffDocuments);
 router.post("/staff/:staffId", allowAdminOnly, writeOperationLimiter, uploadStaffDocument);
 router.delete("/staff/:staffId/:type", allowAdminOnly, writeOperationLimiter, deleteStaffDocument);
+
+// Saudi Arabia documents (Iqama, healthcare, driving license, passport, visa).
+// Staff: add + view their own — never edit or delete. Admin: everything.
+router.get("/saudi/me", getMySaudiDocuments);
+router.post("/saudi/me", writeOperationLimiter, uploadMySaudiDocument);
+router.get("/saudi/alerts", allowAdminOnly, getSaudiDocumentAlerts);
+router.get("/saudi/staff/:staffId", allowAdminOnly, getStaffSaudiDocuments);
+router.post("/saudi/staff/:staffId", allowAdminOnly, writeOperationLimiter, saveStaffSaudiDocument);
+router.delete("/saudi/staff/:staffId/:type", allowAdminOnly, writeOperationLimiter, deleteStaffSaudiDocument);
 
 export default router;

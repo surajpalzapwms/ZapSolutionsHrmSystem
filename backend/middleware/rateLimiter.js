@@ -55,3 +55,16 @@ export const writeOperationLimiter = rateLimit({
   },
   keyGenerator: (req) => req.user?.id || ipKeyGenerator(req.ip),
 });
+
+// Password reset (forgot password) — counts EVERY request, successful or not,
+// so nobody can use it to flood the recovery mailbox or guess codes.
+export const passwordResetLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 8,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: "Too many password reset attempts. Please wait 15 minutes and try again.",
+  },
+});

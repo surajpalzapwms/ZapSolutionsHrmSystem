@@ -1,7 +1,8 @@
 // src/components/layout/DashboardLayout.jsx
 import React, { Suspense, memo, useCallback, useEffect, useState } from "react";
 import { Outlet, useNavigate } from "react-router-dom";
-import { LogOut, Menu, Bell } from "lucide-react";
+import { LogOut, Menu } from "lucide-react";
+import NotificationBell from "./NotificationBell";
 import HolidayAnnouncement from "../dashboard/HolidayAnnouncement";
 import Sidebar from "../common/Sidebar";
 import ProfileMenu from "./ProfileMenu";
@@ -127,12 +128,8 @@ const DashboardLayout = () => {
 
           {/* Right */}
           <div className="flex items-center gap-3 lg:gap-4 flex-shrink-0">
-            <button
-              className="relative p-2 rounded-full text-gray-500 hover:bg-gray-100 cursor-pointer"
-              aria-label="Notifications"
-            >
-              <Bell size={18} />
-            </button>
+            {/* Saudi Arabia: admin gets the staff-document expiry alerts here. */}
+            <NotificationBell />
 
             <LiveClock />
 

@@ -10,12 +10,14 @@ import {
   createCompany,
   updateCompany,
   deleteCompany,
+  previewDeleteCompany,
   listCompanyAdmins,
   listCompanyAdminInvites,
   createCompanyAdminInvite,
   cancelCompanyAdminInvite,
   getMyNetwork,
   createCompanyLoginLink,
+  listCompanyCredentials,
 } from "../controllers/companyController.js";
 import { protect, allowSuperAdminOnly, allowCompanyAdminOnly, validateRequest } from "../middleware/auth.js";
 import { generalAuthRateLimiter } from "../middleware/rateLimiter.js";
@@ -37,8 +39,11 @@ router.put("/profile", protect, allowCompanyAdminOnly, updateMyProfile);
 // ── Company management: super admin only ──
 router.get("/", protect, allowSuperAdminOnly, listCompanies);
 router.get("/my-network", protect, allowSuperAdminOnly, getMyNetwork);
+// Usernames + passwords of every login, for the Companies page (super admin).
+router.get("/credentials", protect, allowSuperAdminOnly, listCompanyCredentials);
 router.post("/", protect, allowSuperAdminOnly, createCompany);
 router.put("/:id", protect, allowSuperAdminOnly, idParam, validateRequest, updateCompany);
+router.get("/:id/delete-preview", protect, allowSuperAdminOnly, idParam, validateRequest, previewDeleteCompany);
 router.delete("/:id", protect, allowSuperAdminOnly, idParam, validateRequest, deleteCompany);
 router.get("/:id/admins", protect, allowSuperAdminOnly, idParam, validateRequest, listCompanyAdmins);
 router.post("/:id/login-link", protect, allowSuperAdminOnly, idParam, validateRequest, createCompanyLoginLink);

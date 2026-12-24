@@ -182,6 +182,13 @@ const payrollSchema = new mongoose.Schema(
       },
     ],
 
+    // Money paid above this month's payable, saved as a staff advance.
+    excessAdvance: {
+      advanceId: { type: mongoose.Schema.Types.ObjectId, ref: "StaffAdvance" },
+      amount: Number,
+      recoverPeriod: String,
+    },
+
     // When the part left unpaid (pendingAmount) is expected to be paid.
     // Only meaningful while pendingAmount > 0; cleared once fully paid.
     pendingDate: Date,

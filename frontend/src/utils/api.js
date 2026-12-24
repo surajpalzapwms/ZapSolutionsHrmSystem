@@ -43,8 +43,26 @@ api.interceptors.request.use(
   (error) => Promise.reject(error)
 );
 
+// Screens that keep data in memory for speed (staff list, holidays,
+// attendance calendars) listen for this and drop their copy after ANY
+// successful save, so nothing stale is ever shown after a change.
+export const DATA_CHANGED_EVENT = "hrm:data-changed";
+const WRITE_METHODS = new Set(["post", "put", "patch", "delete"]);
+// Background "I'm here" pings and logins change no HRM data on screen.
+const NOT_A_DATA_CHANGE = /\/api\/(presence\/heartbeat|auth\/)/;
+
 api.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    const method = (response.config?.method || "get").toLowerCase();
+    if (WRITE_METHODS.has(method) && !NOT_A_DATA_CHANGE.test(response.config?.url || "")) {
+      try {
+        window.dispatchEvent(new Event(DATA_CHANGED_EVENT));
+      } catch {
+        /* ignore */
+      }
+    }
+    return response;
+  },
   (error) => {
     const status = error.response?.status;
     const code = error.response?.data?.code;

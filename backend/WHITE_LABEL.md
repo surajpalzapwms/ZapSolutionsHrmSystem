@@ -9,7 +9,7 @@ company's data.
 
 | Role | Can |
 |---|---|
-| **Super admin** (platform owner, belongs to no company) | Create a company with a **name + country**, send a **one-time invite link** so the company's admin creates their own login, open any company, edit the company profile, activate / deactivate, choose tabs, set a staff limit, own login domain, delete an empty company. |
+| **Super admin** (platform owner, belongs to no company) | Create a company with a **name + country**, send a **one-time invite link** so the company's admin creates their own login, open any company, edit the company profile, activate / deactivate, choose tabs, set a staff limit, own login domain, delete a company (this also deletes ALL of its data: staff, logins, attendance, payroll, leaves, documents, etc. — it cannot be undone). |
 | **Company admin** (the ONE admin of a company) | Complete / edit their **own** company profile: logo, colours, Arabic name, address, registration & tax numbers, currency, time zone, weekly off days, signatory, signature, stamp. Create **branches** and send a one-time invite link for each branch's admin. |
 | **Branch admin** (the ONE admin of a branch) | Manage the **staff of their own branch only**. Cannot manage branches, invite admins or edit the company profile. |
 | **Staff** | Only ever see their own company. |

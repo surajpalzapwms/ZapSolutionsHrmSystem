@@ -204,11 +204,38 @@ export const reconcileSandwichLeaveForRange = async (
 
   let staffQuery = Staff.findById(userId)
     .select(
-      "date status relievingDate internshipMonths internshipEndDate confirmationDate confirmationMonths probationMonths",
+      "date status relievingDate internshipMonths internshipEndDate confirmationDate confirmationMonths probationMonths email",
     )
     .lean();
   if (session) staffQuery = staffQuery.session(session);
   const staffRecord = await staffQuery;
+
+  // Sundays / holidays this staff member actually WORKED (an admin recorded
+  // attendance with workedOnHoliday). Such a day is a working day for them,
+  // so it never carries a sandwich leave and it breaks a leave "bridge".
+  const workedHolidayDates = new Set();
+  if (staffRecord?.email) {
+    try {
+      let userQ = User.findOne({ email: staffRecord.email.toLowerCase() })
+        .select("_id")
+        .lean();
+      if (session) userQ = userQ.session(session);
+      const loginUser = await userQ;
+      if (loginUser) {
+        let attQ = Attendance.find({
+          userId: loginUser._id,
+          workedOnHoliday: true,
+          date: { $gte: dateKey(fetchStart), $lte: dateKey(fetchEnd) },
+        })
+          .select("date loginTime")
+          .lean();
+        if (session) attQ = attQ.session(session);
+        (await attQ).forEach((rec) => workedHolidayDates.add(attendanceDayKey(rec)));
+      }
+    } catch (err) {
+      console.error("Worked-holiday lookup failed (sandwich):", err);
+    }
+  }
   const confirmationDate = staffRecord?.confirmationDate ?? null;
   const relievingDate =
     staffRecord?.status === "Relieved" && staffRecord?.relievingDate
@@ -282,6 +309,7 @@ export const reconcileSandwichLeaveForRange = async (
   // staff member) with no real leave recorded on it.
   const isBlockDay = async (date) =>
     !realByDate.has(dateKey(date)) &&
+    !workedHolidayDates.has(dateKey(date)) &&
     (adminHolidayDates.has(dateKey(date)) ||
       (await isHolidayOrSunday(date)).isHoliday);
 
@@ -454,6 +482,14 @@ export const reconcileSandwichLeaveForRange = async (
           existing.filter((lv) => !stale.includes(lv)),
         );
       }
+    }
+  }
+  // A worked holiday never keeps a sandwich leave.
+  for (const key of workedHolidayDates) {
+    const existing = sandwichByDate.get(key) || [];
+    if (existing.length) {
+      earlyDelete.push(...existing.map((lv) => lv._id));
+      sandwichByDate.delete(key);
     }
   }
   await deleteIds(earlyDelete);

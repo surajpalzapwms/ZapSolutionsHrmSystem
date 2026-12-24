@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef } from "react";
-import { CalendarOff } from "lucide-react";
+import { CalendarCheck } from "lucide-react";
 import { useForm } from "../../hooks/useForm";
 import InputField from "../common/InputField";
 import DatePicker from "../common/DatePicker";
@@ -9,7 +9,7 @@ import Modal from "../common/Modal";
 import { ATTENDANCE_TYPES } from "../../utils/constants";
 import { validateRequired } from "../../utils/validation";
 import { getTodayDate, getBlockedDayReason } from "../../utils/dateUtils";
-import { companyShiftForDate, shiftLabel, weeklyOffLabel } from "../../utils/brand";
+import { companyShiftForDate, shiftLabel } from "../../utils/brand";
 
 const typeOptions = Object.values(ATTENDANCE_TYPES)
   .filter((t) => t !== ATTENDANCE_TYPES.SHORT)
@@ -23,9 +23,10 @@ const combineDateTime = (date, time) => (date && time ? `${date}T${time}:00` : "
 const AttendanceModal = ({ isOpen, onClose, onSubmit, staffOptions = [], holidays = [] }) => {
   const validate = (form) => {
     const errors = {};
-    if (!validateRequired(form.userId)) errors.userId = "Please select an MR";
-    const blockedReason = getBlockedDayReason(form.date, holidays);
-    if (blockedReason) errors.date = `${blockedReason} — attendance can't be marked on this day`;
+    if (!validateRequired(form.userId)) errors.userId = "Please select a staff member";
+    // A Sunday / holiday / Saturday-rule holiday (e.g. 4th Saturday) is
+    // allowed now: it is saved as "worked on holiday" (see the note below
+    // the date).
     return errors;
   };
 
@@ -94,15 +95,16 @@ const AttendanceModal = ({ isOpen, onClose, onSubmit, staffOptions = [], holiday
           onChange={(val) => setField("userId", val)}
           options={staffOptions}
           error={errors.userId}
-          placeholder="Select an Staff"
+          placeholder="Select a staff member"
         />
         <DatePicker label="Date" name="date" value={form.date} onChange={handleChange} required error={errors.date} />
 
         {blockedReason && (
-          <div className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
-            <CalendarOff size={16} className="mt-0.5 flex-shrink-0" />
+          <div className="flex items-start gap-2 rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-800">
+            <CalendarCheck size={16} className="mt-0.5 flex-shrink-0" />
             <span>
-              This date is <strong>{blockedReason}</strong>. Attendance cannot be marked on a holiday or weekly off ({weeklyOffLabel()}).
+              This date is <strong>{blockedReason}</strong>. Saving records that this staff member
+              <strong> worked on the holiday</strong> — it shows as Present / Half Day on their calendar.
             </span>
           </div>
         )}
@@ -115,7 +117,6 @@ const AttendanceModal = ({ isOpen, onClose, onSubmit, staffOptions = [], holiday
             value={form.loginTime}
             onChange={handleChange}
             error={errors.loginTime}
-            disabled={!!blockedReason}
           />
           <InputField
             label="Logout Time"
@@ -123,7 +124,6 @@ const AttendanceModal = ({ isOpen, onClose, onSubmit, staffOptions = [], holiday
             type="time"
             value={form.logoutTime}
             onChange={handleChange}
-            disabled={!!blockedReason}
           />
         </div>
         <p className="text-xs text-gray-500 -mt-2">
@@ -135,13 +135,12 @@ const AttendanceModal = ({ isOpen, onClose, onSubmit, staffOptions = [], holiday
           value={form.attendanceType}
           onChange={(val) => setField("attendanceType", val)}
           options={typeOptions}
-          disabled={!!blockedReason}
         />
         <div className="flex justify-end gap-3 pt-2">
           <Button type="button" variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button type="submit" variant="primary" loading={isSubmitting} disabled={!!blockedReason}>
+          <Button type="submit" variant="primary" loading={isSubmitting}>
             Save Attendance
           </Button>
         </div>

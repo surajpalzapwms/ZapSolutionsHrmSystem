@@ -17,7 +17,7 @@ const LeaveExcelImport = lazy(() => import("./LeaveExcelImport"));
 import Spinner from "../common/Spinner";
 import CurrentStaffToggle from "../common/CurrentStaffToggle";
 import { useCurrentStaffOnly } from "../../hooks/useCurrentStaffFilter";
-import { isCurrentStaff } from "../../utils/staffStatus";
+import { isCurrentStaff, hasLeftOrganization } from "../../utils/staffStatus";
 
 const Attendance = () => {
   const [isMobileView, setIsMobileView] = useState(false);
@@ -89,6 +89,24 @@ const Attendance = () => {
           disabled: !hasLogin,
         };
       }),
+    [staffList],
+  );
+
+  // "Record Attendance" form: only ACTIVE staff who still work here. A staff
+  // member an admin made Inactive (Staff page toggle — also set
+  // automatically when someone is relieved), or who has left the
+  // organization (Relieved, last working day passed), is not listed. Their
+  // past days can still be corrected from their calendar (Edit Day). The
+  // Excel import keeps the full list above so old sheets still match names.
+  const recordStaffOptions = useMemo(
+    () =>
+      staffList
+        .filter((mr) => mr.enabled !== false && !hasLeftOrganization(mr))
+        .map((mr) => ({
+          value: mr.attendanceUserId || "",
+          label: mr.attendanceUserId ? mr.staffName : `${mr.staffName} (no login linked)`,
+          disabled: !mr.attendanceUserId,
+        })),
     [staffList],
   );
 
@@ -231,7 +249,7 @@ const Attendance = () => {
         isOpen={attendanceModal.isOpen}
         onClose={attendanceModal.close}
         onSubmit={handleRecordAttendance}
-        staffOptions={attendanceStaffOptions}
+        staffOptions={recordStaffOptions}
         holidays={holidays}
       />
 

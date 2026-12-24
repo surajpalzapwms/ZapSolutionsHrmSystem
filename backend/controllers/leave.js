@@ -1805,6 +1805,25 @@ export const recordAttendance = async (req, res) => {
         message: "User ID and date are required",
       });
 
+    // An Inactive staff member (Staff page → Active/Inactive toggle, set
+    // automatically when someone leaves) can't get new attendance from the
+    // Record Attendance form. Past days can still be corrected from their
+    // calendar (Edit Day).
+    {
+      const linkedStaffId = await resolveStaffIdByUserId(userId);
+      if (linkedStaffId) {
+        const linkedStaff = await Staff.findById(linkedStaffId)
+          .select("staffName enabled")
+          .lean();
+        if (linkedStaff && linkedStaff.enabled === false) {
+          return res.status(400).json({
+            success: false,
+            message: `${linkedStaff.staffName || "This staff member"} is Inactive — attendance can't be recorded. Make them Active on the Staff page first.`,
+          });
+        }
+      }
+    }
+
     let loginDT, logoutDT, dateString;
     if (isMarker) {
       dateString = date;
@@ -1828,11 +1847,17 @@ export const recordAttendance = async (req, res) => {
         });
     }
 
+    // A Sunday / holiday / Saturday-rule holiday (e.g. 4th Saturday) CAN
+    // now be recorded when the staff member actually came in and worked —
+    // it is saved with workedOnHoliday so the calendar shows it as Present /
+    // Half Day (still labelled with the holiday's name). Only an "Absent"
+    // marker is refused there, because nobody is absent on a day off.
     const holidayCheck = await isHolidayOrSunday(loginDT);
-    if (holidayCheck.isHoliday)
+    const workedOnHoliday = !!holidayCheck.isHoliday;
+    if (workedOnHoliday && status === "absent")
       return res.status(400).json({
         success: false,
-        message: `Cannot record attendance on ${holidayCheck.reason}`,
+        message: `${dateString} is ${holidayCheck.reason || "a holiday"} — it can't be marked Absent.`,
       });
     if (await findExistingAttendance(userId, dateString))
       return res.status(400).json({
@@ -1852,6 +1877,7 @@ export const recordAttendance = async (req, res) => {
       bankMinutesAvailable,
     });
     if (!isMarker && workingHoursPerDay) fields.workingHoursPerDay = workingHoursPerDay;
+    if (workedOnHoliday) fields.workedOnHoliday = true;
     const attendanceType = fields.attendanceType;
     const totalTime = fields.totalTime;
     const extraMinutes = fields.extraHoursInMinutes || 0;
@@ -3622,6 +3648,10 @@ const buildStaffSummaryData = async () => {
           // them instead of silently letting an admin mark attendance for
           // someone who has already left.
           canMarkAttendance: staff.status !== "Relieved",
+          // false = an admin made this staff member Inactive (Staff page
+          // toggle, or automatically when they were Relieved). The "Record
+          // Attendance" staff dropdown hides inactive staff.
+          enabled: staff.enabled !== false,
           paidLeaveAllotted: remainingPaid + leaveTaken,
           leaveTaken,
           remainingPaid,
@@ -3726,7 +3756,20 @@ const buildMonthDays = (
     // rule or a holiday added retroactively gets silently overwritten back
     // to Present/Half Day, which is the bug that stopped holidays from
     // ever showing on this calendar.
-    if (days[d].status === "holiday") return;
+    // EXCEPTION: an admin deliberately recorded that the staff member WORKED
+    // this holiday (workedOnHoliday) — e.g. came in on the 4th Saturday.
+    // That shows as Present / Half Day, keeping the holiday's name for the
+    // tooltip.
+    if (days[d].status === "holiday") {
+      if (!rec.workedOnHoliday) return;
+      days[d].status = rec.attendanceType === "half" ? "half" : "present";
+      days[d].workedOnHoliday = true;
+      days[d].recordId = rec._id;
+      days[d].loginTime = rec.loginTime;
+      days[d].logoutTime = rec.logoutTime || null;
+      days[d]._hasRealAttendance = true;
+      return;
+    }
     // BUGFIX: an "Absent" marker (admin Edit Day / Excel import) is an
     // attendance row with status "absent" — it is NOT a worked day. It used
     // to fall through to "present", so the calendar showed the whole month
@@ -4729,7 +4772,8 @@ export const getMyCalendar = async (req, res) => {
 //    future date.
 //  - A Sunday / holiday CAN be changed to Paid / Sick / Casual / Unpaid
 //    (saved with isAdminOverride so the automatic "no leave on holidays"
-//    cleanup keeps it), but not to Present / Half Day.
+//    cleanup keeps it), and also to Present / Half Day when the staff
+//    member worked that day (saved with workedOnHoliday).
 //  - Any date can be marked "holiday" for THIS staff member only (a
 //    leaveType "holiday" record — never counted as leave, balance or
 //    payroll, and the Sunday rule never puts leave on it).
@@ -4778,13 +4822,10 @@ export const changeDayStatus = async (req, res) => {
     const isNaturalHoliday = !!holidayCheck.isHoliday;
     const holidayName = holidayCheck.reason || "a holiday";
 
+    // A Sunday / holiday / Saturday-rule holiday (e.g. 4th Saturday) can be
+    // changed to Present / Half Day when the staff member actually worked
+    // that day — saved with workedOnHoliday (see models/Attendance.js).
     const isAttendanceStatus = status === "present" || status === "half";
-    if (isNaturalHoliday && isAttendanceStatus) {
-      return res.status(400).json({
-        success: false,
-        message: `${date} is ${holidayName} — it can be changed to a leave type, but not to Present / Half Day.`,
-      });
-    }
     const attendanceUserId = staff.email
       ? (await resolveUserIdByEmail([staff.email]))[staff.email.toLowerCase()] || null
       : null;
@@ -4938,6 +4979,7 @@ export const changeDayStatus = async (req, res) => {
         source: "manual",
         bankMinutesAvailable,
       });
+      if (isNaturalHoliday) attendanceFields.workedOnHoliday = true;
     }
 
     // ── Replace, all-or-nothing ─────────────────────────────────────────
@@ -4959,6 +5001,10 @@ export const changeDayStatus = async (req, res) => {
 
       if (attendanceFields) {
         await new Attendance(attendanceFields).save({ session });
+      } else if (status === "holiday" && isNaturalHoliday) {
+        // Turning a worked (or leave) Sunday / holiday back into "Holiday":
+        // removing what was on it is enough — the day is a holiday anyway,
+        // so no staff-only holiday record is needed.
       } else {
         await new Leave({
           userId: staffId,

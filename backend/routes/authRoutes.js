@@ -10,11 +10,16 @@ import {
   listAdmins,
   updateAdminPermissions,
   getLoginLink,
+  superAdminForgotPassword,
+  superAdminResetPassword,
+  getRecoveryEmail,
+  updateRecoveryEmail,
 } from "../controllers/authController.js";
 import { protect, allowSuperAdminOnly } from "../middleware/auth.js";
 import {
   loginRateLimiter,
   generalAuthRateLimiter,
+  passwordResetLimiter,
 } from "../middleware/rateLimiter.js";
 
 const router = express.Router();
@@ -30,6 +35,11 @@ router.get("/login-link/:token", loginRateLimiter, getLoginLink);
 router.get("/me", protect, getMe);
 router.post("/logout", protect, logout);
 router.put("/change-password", protect, changePassword);
+// Super admin forgot-password: e-mail a 6-digit code, then set a new password.
+router.post("/super-admin/forgot-password", passwordResetLimiter, superAdminForgotPassword);
+router.post("/super-admin/reset-password", passwordResetLimiter, superAdminResetPassword);
+router.get("/recovery-email", protect, getRecoveryEmail);
+router.put("/recovery-email", protect, updateRecoveryEmail);
 
 // Permissions management — only the super admin can view every account
 // (staff + admin), promote staff to admin, and edit which tabs an admin

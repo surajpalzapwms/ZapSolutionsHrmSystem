@@ -18,6 +18,8 @@ import {
 import Modal from "../common/Modal";
 import StaffAvatar from "../common/StaffAvatar";
 import StaffDocumentsSection from "./StaffDocumentsSection";
+import SaudiDocumentsPanel from "../saudi-documents/SaudiDocumentsPanel";
+import { useIsSaudiCompany } from "../../utils/saudi";
 import StaffReferralSection from "./StaffReferralSection";
 import { formatDateToDDMMMYYYY } from "../../utils/dateUtils";
 import { staffService } from "../../services/staffService";
@@ -78,6 +80,7 @@ const StaffDetailsModal = ({
   staff,
   onPhotoChanged,
 }) => {
+  const isSaudi = useIsSaudiCompany();
   // Login password (as originally entered) — fetched from the admin-only
   // endpoint each time a staff member's details are opened.
   const [loginInfo, setLoginInfo] = useState(null); // { email, password }
@@ -442,6 +445,12 @@ const StaffDetailsModal = ({
             staffName={staff.staffName}
             onPhotoChanged={onPhotoChanged}
           />
+        )}
+
+        {/* Saudi Arabia: Iqama, healthcare, driving license, passport, visa
+            with start / end date and front / back photos. */}
+        {staff._id && isSaudi && (
+          <SaudiDocumentsPanel staffId={staff._id} mode="admin" />
         )}
 
       </div>

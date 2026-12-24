@@ -237,6 +237,7 @@ const PayrollForm = ({
     paymentRowErrors,
     paymentsError,
     paidNow,
+    excessAmount,
     amountDue,
     payFullByDefault,
     addPaymentRow,
@@ -675,6 +676,22 @@ const PayrollForm = ({
             {formatMoney(existingTotal)} paid.
           </p>
         </>
+      )}
+
+      {!isLockedMonth && excessAmount > 0 && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 space-y-2">
+          <p className="text-sm text-amber-800">
+            {formatMoney(excessAmount)} is more than the salary due. It will be
+            saved as an advance.
+          </p>
+          <InputField
+            label="Deduct from month (empty = next month)"
+            name="excessPeriod"
+            type="month"
+            value={form.excessPeriod}
+            onChange={handleChange}
+          />
+        </div>
       )}
 
       {!isLockedMonth && (

@@ -5,6 +5,7 @@ import Table from "../common/Table";
 import Pagination from "../common/Pagination";
 import { formatCurrency } from "../../utils/numberUtils";
 import { formatDateToDDMMMYYYY } from "../../utils/dateUtils";
+import { getBalance } from "./advanceGroups";
 
 const statusColors = {
   pending: "bg-yellow-100 text-yellow-700",
@@ -13,24 +14,9 @@ const statusColors = {
   repaid: "bg-green-100 text-green-700",
 };
 
-// Balance for a single advance record
-const getBalance = (row) =>
-  row.status === "rejected"
-    ? 0
-    : Math.max(0, (Number(row.amount) || 0) - (Number(row.repaidAmount) || 0));
-
-// Key used to group advances of the same person
-const getEmployeeKey = (row) =>
-  row.employeeId?._id ||
-  row.employeeId ||
-  row.employee?._id ||
-  row.employee ||
-  row.employeeName ||
-  "unknown";
-
 const AdvanceList = ({
-  advances = [],
-  selected = [],
+  groups = [], // one row per staff member (see advanceGroups.js)
+  selected = [], // [{ id: advanceId }]
   toggleSelect,
   toggleSelectAll,
   onEdit,
@@ -41,62 +27,16 @@ const AdvanceList = ({
 }) => {
   const [viewKey, setViewKey] = useState(null);
 
-  // One row per employee, with totals across all their advances
-  const grouped = useMemo(() => {
-    const map = new Map();
-    advances.forEach((adv) => {
-      const key = String(getEmployeeKey(adv));
-      if (!map.has(key)) {
-        map.set(key, {
-          _id: key,
-          employeeName: adv.employeeName,
-          records: [],
-          count: 0,
-          amount: 0,
-          repaidAmount: 0,
-          balance: 0,
-          lastDate: null,
-        });
-      }
-      const g = map.get(key);
-      g.records.push(adv);
-      g.count += 1;
-      if (adv.status !== "rejected") {
-        g.amount += Number(adv.amount) || 0;
-        g.repaidAmount += Number(adv.repaidAmount) || 0;
-      }
-      g.balance += getBalance(adv);
-      if (!g.lastDate || new Date(adv.date) > new Date(g.lastDate)) {
-        g.lastDate = adv.date;
-      }
-    });
-    map.forEach((g) =>
-      g.records.sort((a, b) => new Date(b.date) - new Date(a.date))
-    );
-    return Array.from(map.values());
-  }, [advances]);
+  const viewGroup = groups.find((g) => g._id === viewKey) || null;
 
-  const viewGroup = grouped.find((g) => g._id === viewKey) || null;
-
-  // --- Selection: a group is selected when all its records are selected ---
-  const isGroupSelected = (g) =>
-    g.records.length > 0 && g.records.every((r) => selected.includes(r._id));
-
-  const selectedGroupKeys = grouped
-    .filter(isGroupSelected)
-    .map((g) => g._id);
-
-  const handleSelectGroup = (arg) => {
-    const key = typeof arg === "object" && arg !== null ? arg._id : arg;
-    const g = grouped.find((x) => x._id === key);
-    if (!g) return;
-    const allSelected = isGroupSelected(g);
-    g.records.forEach((r) => {
-      const isSel = selected.includes(r._id);
-      // select all if not fully selected, otherwise unselect all
-      if (allSelected ? isSel : !isSel) toggleSelect(r._id);
-    });
-  };
+  // A staff row shows as ticked when ALL of their advances are selected.
+  // The Table compares rows by { id }, so pass the ticked rows that way.
+  const selectedRows = useMemo(() => {
+    const ids = new Set(selected.map((s) => s.id));
+    return groups
+      .filter((g) => g.records.length > 0 && g.records.every((r) => ids.has(r._id)))
+      .map((g) => ({ id: g._id }));
+  }, [groups, selected]);
 
   const columns = [
     {
@@ -163,11 +103,11 @@ const AdvanceList = ({
     <>
       <Table
         columns={columns}
-        data={grouped}
+        data={groups}
         selectable
-        selected={selectedGroupKeys}
+        selected={selectedRows}
         onSelectAll={toggleSelectAll}
-        onSelectRow={handleSelectGroup}
+        onSelectRow={toggleSelect}
         emptyMessage="No advances found"
       />
       <Pagination

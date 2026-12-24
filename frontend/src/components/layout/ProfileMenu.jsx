@@ -8,7 +8,8 @@
 // The photo is the same one uploaded from the mobile app's Profile screen,
 // so it shows here too once the user logs in on the website.
 import React, { memo, useCallback, useEffect, useRef, useState } from "react";
-import { Camera, LogOut, Trash2 } from "lucide-react";
+import { Camera, KeyRound, LogOut, Trash2 } from "lucide-react";
+import ChangePasswordModal from "./ChangePasswordModal";
 import api from "../../utils/api";
 import { documentService, fileUrl } from "../../services/documentService";
 import { showToast } from "../../utils/toast";
@@ -75,6 +76,7 @@ const Avatar = memo(function Avatar({ photoUrl, initials, size }) {
 const ProfileMenu = ({ user, displayName, role, initials, onLogout, onUserChange }) => {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [pwOpen, setPwOpen] = useState(false);
   const wrapRef = useRef(null);
   const inputRef = useRef(null);
   const photoUrl = user?.photoUrl || null;
@@ -204,13 +206,24 @@ const ProfileMenu = ({ user, displayName, role, initials, onLogout, onUserChange
 
           <button
             type="button"
+            onClick={() => {
+              setOpen(false);
+              setPwOpen(true);
+            }}
+            className="mt-5 w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold border border-gray-300 text-gray-700 hover:bg-gray-50"
+          >
+            <KeyRound size={16} /> Change password
+          </button>
+          <button
+            type="button"
             onClick={onLogout}
-            className="mt-5 w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold bg-red-600 text-white hover:bg-red-700"
+            className="mt-2 w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold bg-red-600 text-white hover:bg-red-700"
           >
             <LogOut size={16} /> Log out
           </button>
         </div>
       )}
+      <ChangePasswordModal isOpen={pwOpen} onClose={() => setPwOpen(false)} />
     </div>
   );
 };

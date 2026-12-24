@@ -133,7 +133,10 @@ export const getMyMonthCalendar = asyncHandler(async (req, res) => {
       holidayName = saturdayHolidayByDate[dateKey];
     }
 
-    if (!status && attendance) {
+    // A holiday the staff member WORKED (recorded by an admin) shows the
+    // attendance, keeping holidayName so the app can label it.
+    const workedOnHoliday = !!(status === "holiday" && attendance?.workedOnHoliday);
+    if ((!status || workedOnHoliday) && attendance) {
       status = attendance.attendanceType; // present / half-day / absent etc.
     }
 
@@ -141,6 +144,7 @@ export const getMyMonthCalendar = asyncHandler(async (req, res) => {
       date: dateKey,
       status,          // undefined = no record yet (future/unmarked day)
       holidayName,
+      workedOnHoliday,
       loginTime: attendance?.loginTime || null,
       logoutTime: attendance?.logoutTime || null,
     });
@@ -168,6 +172,19 @@ const guardAgainstHolidayOrSunday = async (date) => {
         `Cannot record attendance on holiday: ${ORDINAL[occurrence]} Saturday`,
       );
     }
+  }
+};
+
+// True when the date is a weekly off / declared holiday / Saturday-rule
+// holiday. Same checks as guardAgainstHolidayOrSunday, but doesn't throw —
+// used where an admin may record that the staff member WORKED that day.
+const isHolidayOrWeeklyOff = async (date) => {
+  try {
+    await guardAgainstHolidayOrSunday(date);
+    return false;
+  } catch (err) {
+    if (err instanceof ApiError && err.statusCode === 400) return true;
+    throw err;
   }
 };
 
@@ -253,7 +270,9 @@ export const recordAttendance = asyncHandler(async (req, res) => {
   }
 
   await assertStaffCanMarkAttendance(userId, loginDT);
-  await guardAgainstHolidayOrSunday(loginDT);
+  // A holiday / weekly off the staff member actually worked can be recorded
+  // (flagged workedOnHoliday — see models/Attendance.js).
+  const workedOnHoliday = await isHolidayOrWeeklyOff(loginDT);
 
   const date = normalizedDateOf(loginDT);
   const totalMinutesWorked = Math.floor((logoutDT - loginDT) / 60000);
@@ -270,6 +289,7 @@ export const recordAttendance = asyncHandler(async (req, res) => {
       attendanceType,
       source: "manual",
       recordedBy: req.user?.id,
+      workedOnHoliday,
     });
   } catch (err) {
     if (err.code === 11000) {

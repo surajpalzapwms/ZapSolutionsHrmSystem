@@ -171,6 +171,18 @@ const attendanceSchema = new mongoose.Schema(
     lunchUpdatedAt: {
       type: Date,
     },
+    // ── Worked on a holiday / weekly off ─────────────────────────────────
+    // true = an admin deliberately recorded that this staff member WORKED on
+    // a Sunday / holiday / Saturday-rule holiday (e.g. 4th Saturday). Only
+    // these records are shown as Present / Half Day on a holiday in the
+    // calendar — any other attendance that happens to sit on a holiday
+    // (old stray data, or a holiday declared after the fact) still shows as
+    // Holiday, exactly as before. Payroll is unchanged: the holiday was
+    // already a paid day, so working it never reduces or doubles salary.
+    workedOnHoliday: {
+      type: Boolean,
+      default: false,
+    },
   },
   {
     timestamps: true,

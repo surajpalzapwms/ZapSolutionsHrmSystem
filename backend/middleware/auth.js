@@ -166,6 +166,7 @@ const SUPER_ADMIN_GLOBAL_PATHS = [
   "/api/auth/me",
   "/api/auth/logout",
   "/api/auth/change-password",
+  "/api/auth/recovery-email",
   "/api/auth/permission-tabs",
   "/api/documents/me",
 ];
@@ -243,7 +244,7 @@ export const resolveRequestCompany = async (req, user) => {
 // are company-wide: letting a branch admin in would show them every branch's
 // data, so they are closed (403 BRANCH_ADMIN_FORBIDDEN) until those modules
 // are made per-branch. Add a prefix here once a module is.
-const BRANCH_ADMIN_ALLOWED_PREFIXES = ["/api/staff"];
+const BRANCH_ADMIN_ALLOWED_PREFIXES = ["/api/staff", "/api/documents/saudi"];
 
 // Accepts both "admin" and "superadmin" — a super admin should never be
 // blocked from anything an admin can do. A branch admin is an admin too, but

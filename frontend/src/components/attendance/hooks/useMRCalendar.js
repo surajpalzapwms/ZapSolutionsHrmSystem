@@ -2,16 +2,17 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { attendanceService } from "../../../services/attendanceService";
 import { showToast } from "../../../utils/toast";
+import { DATA_CHANGED_EVENT } from "../../../utils/api";
 
 // PERFORMANCE
 // -----------
 // Every month/year arrow click used to throw the current calendar away,
 // show a spinner and wait for a brand-new server round trip — even for a
 // month that had been on screen a few seconds earlier. This hook now:
-//   1. Keeps every calendar it has loaded in an in-memory cache (per mount,
-//      so going back to the Staff List and opening someone again starts
-//      fresh). A cached month renders INSTANTLY, and is quietly refreshed
-//      in the background.
+//   1. Keeps every calendar it has loaded in an in-memory cache (per staff
+//      member, kept while the browser tab is open — see sharedCaches). A
+//      cached month renders INSTANTLY, and is quietly refreshed in the
+//      background.
 //   2. Pre-loads the previous and next month after a month finishes
 //      loading, so the arrow buttons usually land on cached data.
 //   3. Ignores out-of-date responses: clicking quickly through months can
@@ -20,6 +21,38 @@ import { showToast } from "../../../utils/toast";
 // `fetchCalendar()` (called after an edit/delete/bulk mark) clears the cache
 // first, because one change can affect other months too (sandwich leave,
 // leave balance, working-day totals).
+
+// Loaded months are kept for the browser tab, per staff member (the last
+// MAX_CACHED_STAFF opened), so going back to the Staff List and opening the
+// same person again renders at once and is refreshed quietly. Any save
+// anywhere in the app clears all of it (see DATA_CHANGED_EVENT in
+// utils/api.js), so a change is never hidden behind old data.
+const MAX_CACHED_STAFF = 15;
+const sharedCaches = new Map(); // staffId -> Map(key -> { data, json })
+let sharedGen = 0;
+if (typeof window !== "undefined") {
+  window.addEventListener(DATA_CHANGED_EVENT, () => {
+    // Empty the maps themselves too: an open calendar still holds a
+    // reference to its staff member's map.
+    sharedCaches.forEach((m) => m.clear());
+    sharedCaches.clear();
+    sharedGen++;
+  });
+}
+const cacheForStaff = (staffId) => {
+  let m = sharedCaches.get(staffId);
+  if (m) {
+    // Most recently used goes to the end (oldest is dropped first).
+    sharedCaches.delete(staffId);
+  } else {
+    m = new Map();
+  }
+  sharedCaches.set(staffId, m);
+  while (sharedCaches.size > MAX_CACHED_STAFF) {
+    sharedCaches.delete(sharedCaches.keys().next().value);
+  }
+  return m;
+};
 
 const keyFor = (viewMode, year, month) =>
   viewMode === "annual" ? `annual:${year}` : `monthly:${year}:${month}`;
@@ -42,6 +75,9 @@ export const useMRCalendar = (staffId, defaultDate) => {
 
   // key -> { data, json }  (json kept to cheaply detect "nothing changed")
   const cacheRef = useRef(new Map());
+  if (staffId && sharedCaches.get(staffId) !== cacheRef.current) {
+    cacheRef.current = cacheForStaff(staffId);
+  }
   // key -> in-flight Promise, so a prefetch and a real request for the same
   // month share one network call.
   const inFlightRef = useRef(new Map());
@@ -53,15 +89,17 @@ export const useMRCalendar = (staffId, defaultDate) => {
   // The key currently on screen, so a same-data refresh can be skipped.
   const shownKeyRef = useRef(null);
 
-  // Clear everything when switching to a different staff member.
+  // Forget this staff member's loaded months (after a save).
   const clearCache = useCallback(() => {
     cacheGenRef.current++;
     cacheRef.current.clear();
     inFlightRef.current.clear();
   }, []);
+  // Switching to a different staff member: drop requests for the old one.
   useEffect(() => {
-    clearCache();
-  }, [staffId, clearCache]);
+    cacheGenRef.current++;
+    inFlightRef.current.clear();
+  }, [staffId]);
 
   const request = useCallback(
     (mode, y, m) => {
@@ -69,12 +107,15 @@ export const useMRCalendar = (staffId, defaultDate) => {
       const existing = inFlightRef.current.get(key);
       if (existing) return existing;
       const gen = cacheGenRef.current;
+      const sGen = sharedGen;
       const p = attendanceService
         .getStaffCalendar(staffId, paramsFor(mode, y, m))
         .then((res) => {
           const data = res.data?.data || null;
           const entry = { data, json: JSON.stringify(data) };
-          if (gen === cacheGenRef.current) cacheRef.current.set(key, entry);
+          if (gen === cacheGenRef.current && sGen === sharedGen) {
+            cacheForStaff(staffId).set(key, entry);
+          }
           return entry;
         })
         .finally(() => {

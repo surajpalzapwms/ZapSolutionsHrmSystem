@@ -10,6 +10,7 @@ import PhoneInput from "../common/PhoneInput";
 import { isValidPhone } from "../../utils/phone";
 import Button from "../common/Button";
 import { showToast } from "../../utils/toast";
+import ForgotPasswordModal from "./ForgotPasswordModal";
 import { loadBrandFromServer } from "../../utils/brand";
 import { setSelectedCompany, clearSelectedCompany } from "../../utils/company";
 
@@ -50,6 +51,7 @@ const Login = () => {
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [forgotOpen, setForgotOpen] = useState(false);
 
   useEffect(() => {
     let mounted = true;
@@ -399,6 +401,19 @@ const handleSubmit = async (e) => {
                 )}
               </div>
 
+              {/* Super admin forgot password: e-mail code → new password */}
+              {!isSignUp && (
+                <div className="-mt-2 text-right">
+                  <button
+                    type="button"
+                    onClick={() => setForgotOpen(true)}
+                    className="text-sm text-[var(--brand-primary)] hover:brightness-90 font-medium hover:underline cursor-pointer"
+                  >
+                    Forgot password?
+                  </button>
+                </div>
+              )}
+
               {/* Confirm Password - only for sign up */}
               {isSignUp && (
                 <div>
@@ -509,6 +524,12 @@ const handleSubmit = async (e) => {
           </div>
         </div>
       </div>
+      <ForgotPasswordModal
+        isOpen={forgotOpen}
+        onClose={() => setForgotOpen(false)}
+        initialEmail={form.email}
+        onDone={(email) => setForm((f) => ({ ...f, email, password: "" }))}
+      />
     </div>
   );
 };

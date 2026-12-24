@@ -1,6 +1,6 @@
 // src/components/payroll/StaffSalaryModal.jsx
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { Eye, EyeOff, RefreshCw, Pencil } from "lucide-react";
+import { Eye, EyeOff, RefreshCw, Pencil, Trash2 } from "lucide-react";
 import Modal from "../common/Modal";
 import Button from "../common/Button";
 import Spinner from "../common/Spinner";
@@ -15,6 +15,31 @@ const splitPeriod = (period) => {
   if (!period) return { month: "—", year: "—" };
   const [y, m] = period.split("-").map(Number);
   return { month: getShortMonthName((m || 1) - 1), year: y };
+};
+
+// Everything taken off the full basic salary, apart from advance recovery.
+const deductionBreakdown = (row) => {
+  const leave = Number(row.attendanceInfo?.leaveDeduction) || 0;
+  const late = Number(row.attendanceInfo?.lateDeduction) || 0;
+  const referral = Number(row.referralCommission) || 0;
+  const other = Number(row.totalDeduction) || 0;
+  // Days before joining / after leaving / not yet worked in this month.
+  const rest =
+    row.adjustedBasicSalary == null
+      ? 0
+      : (Number(row.basicSalary) || 0) - leave - late - referral -
+        (Number(row.adjustedBasicSalary) + (Number(row.advanceDeduction) || 0));
+  const notPayable = rest > 0.009 ? rest : 0;
+  // Short lines shown under the "Ded." amount.
+  const percent = Number(row.referral?.percent);
+  const parts = [
+    [`${row.referral?.organizationName || "Referral"}${percent ? ` ${+percent.toFixed(2)}%` : ""}`, referral],
+    ["Leave", leave],
+    ["Late", late],
+    ["Other", other],
+    ["Days not payable", notPayable],
+  ].filter(([, amount]) => amount > 0);
+  return { late, notPayable, parts, total: leave + late + referral + other + notPayable };
 };
 
 const statusStyles = {
@@ -87,6 +112,23 @@ const StaffSalaryModal = ({ isOpen, onClose, staffId, staffName, onChanged }) =>
         "error",
         err.response?.data?.message || "Failed to recalculate payroll",
       );
+    }
+  };
+
+  const handleDelete = async (row) => {
+    const confirm = await confirmDialog({
+      text: `Delete <b>${staffName}</b>'s ${row.period} payroll? Advance deductions on it are reversed. This can't be undone.`,
+      icon: "warning",
+      confirmButtonText: "Yes, delete",
+    });
+    if (!confirm.isConfirmed) return;
+    try {
+      await payrollService.delete(row._id);
+      showToast("success", "Payroll deleted");
+      await fetchHistory();
+      onChanged?.();
+    } catch (err) {
+      showToast("error", err.response?.data?.message || "Failed to delete payroll");
     }
   };
 
@@ -213,6 +255,7 @@ const StaffSalaryModal = ({ isOpen, onClose, staffId, staffName, onChanged }) =>
                   <th className="p-3 font-medium">Month</th>
                   <th className="p-3 font-medium">Year</th>
                   <th className="p-3 font-medium">Basic</th>
+                  <th className="p-3 font-medium">Amount Paid</th>
                   <th className="p-3 font-medium">Ded.</th>
                   <th className="p-3 font-medium">Advance</th>
                   <th className="p-3 font-medium">Pending</th>
@@ -235,6 +278,7 @@ const StaffSalaryModal = ({ isOpen, onClose, staffId, staffName, onChanged }) =>
                   visibleRecords.map((row) => {
                     const { month, year } = splitPeriod(row.period);
                     const isExpanded = expandedId === row._id;
+                    const ded = deductionBreakdown(row);
                     return (
                       <React.Fragment key={row._id}>
                         <tr className="border-b hover:bg-gray-50">
@@ -243,19 +287,33 @@ const StaffSalaryModal = ({ isOpen, onClose, staffId, staffName, onChanged }) =>
                           </td>
                           <td className="p-3">{year}</td>
                           <td className="p-3">
+                            {formatCurrency(row.basicSalary)}
+                          </td>
+                          <td className="p-3 font-semibold text-gray-800">
+                            {/* Money actually handed over, extra included */}
                             {formatCurrency(
-                              row.adjustedBasicSalary ?? row.basicSalary,
+                              (Number(row.paidAmount) || 0) + (Number(row.excessAdvance?.amount) || 0),
+                            )}
+                            {Number(row.excessAdvance?.amount) > 0 && (
+                              <div className="text-xs font-normal text-amber-700 whitespace-nowrap">
+                                Extra {formatCurrency(row.excessAdvance.amount)}
+                              </div>
                             )}
                           </td>
                         
                           <td
                             className={
-                              row.totalDeduction > 0
+                              ded.total > 0
                                 ? "p-3 text-red-500 font-medium"
                                 : "p-3 text-gray-400"
                             }
                           >
-                            {formatCurrency(row.totalDeduction)}
+                            {formatCurrency(ded.total)}
+                            {ded.parts.map(([label, amount]) => (
+                              <div key={label} className="text-xs font-normal text-gray-500 whitespace-nowrap">
+                                {label}: {formatCurrency(amount)}
+                              </div>
+                            ))}
                           </td>
                           <td
                             className={
@@ -265,6 +323,13 @@ const StaffSalaryModal = ({ isOpen, onClose, staffId, staffName, onChanged }) =>
                             }
                           >
                             {formatCurrency(row.advanceDeduction)}
+                            {Number(row.excessAdvance?.amount) > 0 && (
+                              <div className="text-xs font-normal text-amber-700 whitespace-nowrap">
+                                Extra {formatCurrency(row.excessAdvance.amount)}
+                                <br />
+                                deduct {row.excessAdvance.recoverPeriod}
+                              </div>
+                            )}
                           </td>
                           <td
                             className={
@@ -324,6 +389,15 @@ const StaffSalaryModal = ({ isOpen, onClose, staffId, staffName, onChanged }) =>
                                   <Eye size={14} />
                                 )}
                                 {isExpanded ? "Hide" : "View"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDelete(row)}
+                                className="text-red-500 hover:text-red-700"
+                                title="Delete this payroll"
+                                aria-label={`Delete ${month} ${year} salary`}
+                              >
+                                <Trash2 size={16} />
                               </button>
                               {row.status === "pending" && (
                                 <button
@@ -401,6 +475,28 @@ const StaffSalaryModal = ({ isOpen, onClose, staffId, staffName, onChanged }) =>
                                         <span className="text-red-500">
                                           {formatCurrency(row.attendanceInfo.leaveDeduction)}
                                         </span>
+                                      </li>
+                                    )}
+                                    {ded.late > 0 && (
+                                      <li className="flex justify-between">
+                                        <span className="text-gray-600">
+                                          Late coming ({row.attendanceInfo?.lateMinutes || 0} min)
+                                        </span>
+                                        <span className="text-red-500">{formatCurrency(ded.late)}</span>
+                                      </li>
+                                    )}
+                                    {ded.notPayable > 0 && (
+                                      <li className="flex justify-between">
+                                        <span className="text-gray-600">Days not payable</span>
+                                        <span className="text-red-500">{formatCurrency(ded.notPayable)}</span>
+                                      </li>
+                                    )}
+                                    {Number(row.excessAdvance?.amount) > 0 && (
+                                      <li className="flex justify-between">
+                                        <span className="text-gray-600">
+                                          Extra paid as advance (deduct {row.excessAdvance.recoverPeriod})
+                                        </span>
+                                        <span className="text-red-500">{formatCurrency(row.excessAdvance.amount)}</span>
                                       </li>
                                     )}
                                     {Number(row.referralCommission) > 0 && (

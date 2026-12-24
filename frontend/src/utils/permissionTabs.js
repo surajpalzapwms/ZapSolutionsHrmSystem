@@ -68,6 +68,7 @@ const TAB_BY_SEGMENT = {
   staffbasicpayroll: "staffbasicpayroll",
   payroll: "payroll",
   "my-payslips": "payroll",
+  "my-documents": "staff",
   finalsettlement: "finalsettlement",
   advance: "advance",
   leaveattendance: "attendance",

@@ -17,9 +17,11 @@ import {
   Building2,
   ArrowLeftRight,
   LogOut,
+  IdCard,
 } from "lucide-react";
 import BrandLogo from "./BrandLogo";
 import { useBrand } from "../../contexts/BrandContext";
+import { useIsSaudiCompany } from "../../utils/saudi";
 import { useSidebarCounts } from "../../hooks/useSidebarCounts";
 import {
   getCurrentUser,
@@ -88,6 +90,8 @@ const NAV_ITEMS = [
   // many people are logged in (on the admin Attendance entry above).
   { label: "Attendance", icon: Clock, path: "/hrmlayout/my-attendance", adminOnly: false, staffOnly: true, companyTab: "attendance" },
   { label: "My Payslips", icon: FileText, path: "/hrmlayout/my-payslips", adminOnly: false, hideForSuperAdmin: true, companyTab: "payroll" },
+  // Saudi Arabia companies only: staff add / view their Iqama, healthcare, driving license, passport and visa.
+  { label: "My Documents", icon: IdCard, path: "/hrmlayout/my-documents", adminOnly: false, hideForSuperAdmin: true, saudiOnly: true, companyTab: "staff" },
   { label: "My Resignation", icon: LogOut, path: "/hrmlayout/my-resignation", adminOnly: false, hideForSuperAdmin: true, companyTab: "resignations" },
 ];
 
@@ -122,6 +126,7 @@ const Sidebar = ({ isOpen, toggleSidebar, isMobile = false }) => {
   const brand = useBrand();
   // Hooks must run before the early return below. The hidden mobile copy of
   // the sidebar doesn't poll - only the one that is actually on screen does.
+  const isSaudi = useIsSaudiCompany();
   const counts = useSidebarCounts(!(isMobile && !isOpen));
   if (isMobile && !isOpen) return null;
 
@@ -141,6 +146,7 @@ const Sidebar = ({ isOpen, toggleSidebar, isMobile = false }) => {
     // everyone (admins, branch admins, staff and the super admin).
     const companyTab = item.companyTab || item.tabKey;
     if (companyTab && !companyHasTab(companyTab, currentUser)) return false;
+    if (item.saudiOnly && !isSaudi) return false;
     if (item.staffOnly && admin) return false;
     if (item.superAdminOnly && !superAdmin) return false;
     if (item.companyLevelOnly && !isCompanyLevelUser(currentUser)) return false;

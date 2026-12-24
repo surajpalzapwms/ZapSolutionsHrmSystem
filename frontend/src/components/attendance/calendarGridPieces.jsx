@@ -98,6 +98,11 @@ export const DayTooltip = ({ info, period = null, align = "center", below = fals
         </>
       ) : isAttendance ? (
         <>
+          {info.workedOnHoliday && (
+            <div className="mb-1 pb-1 border-b border-gray-700 font-semibold text-yellow-300">
+              Worked on {info.holidayName || "a holiday"}
+            </div>
+          )}
           <div className="flex items-center gap-1.5">
             <span className="font-semibold text-green-400">Sign In:</span>
             <span>{formatTime(info.loginTime)}</span>

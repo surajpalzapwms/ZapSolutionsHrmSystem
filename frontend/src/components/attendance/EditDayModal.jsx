@@ -4,7 +4,8 @@
 // and the server endpoint PUT /api/hrm/leaves/day-status is admin-only).
 // Lets an admin change what a day is marked as:
 //   Present / Half Day  <->  Unpaid  <->  Paid / Sick / Casual  <->  Holiday
-// A Sunday/holiday can be changed to a leave type (not Present/Half Day),
+// A Sunday/holiday can be changed to a leave type, or to Present/Half Day
+// when the staff member worked that day (e.g. came in on the 4th Saturday),
 // and any day can be turned into a Holiday for THIS staff member only.
 // Paid, Sick and Casual are FIXED counts from the leave policy — a type
 // with no full day left is disabled here, and the server refuses it too.
@@ -182,7 +183,7 @@ const EditDayModal = ({
   const statusOptions = useMemo(
     () =>
       STATUS_OPTIONS.filter(
-        (o) => o.kind !== "attendance" || (canMarkAttendance && !naturalHoliday)
+        (o) => o.kind !== "attendance" || canMarkAttendance
       ).map(
         (o) => {
           if (!BALANCE_TYPES.includes(o.value)) return { value: o.value, label: o.label };
@@ -210,7 +211,7 @@ const EditDayModal = ({
           };
         }
       ),
-    [canMarkAttendance, leaveBalance, day, naturalHoliday, preConfirmation]
+    [canMarkAttendance, leaveBalance, day, preConfirmation]
   );
 
   // Swap Leave days are tied to banked extra hours — they have to be
@@ -280,9 +281,10 @@ const EditDayModal = ({
             <div className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
               <CalendarOff size={16} className="mt-0.5 flex-shrink-0" />
               <span>
-                This date is <strong>{naturalHoliday}</strong>. You can change it to Paid,
-                Sick, Casual or Unpaid Leave for this staff member only — not to Present /
-                Half Day.
+                This date is <strong>{naturalHoliday}</strong>. If this staff member worked
+                that day, choose <strong>Present</strong> or <strong>Half Day</strong> — it is
+                saved as worked on the holiday. You can also change it to Paid, Sick, Casual or
+                Unpaid Leave for this staff member only.
               </span>
             </div>
           )}

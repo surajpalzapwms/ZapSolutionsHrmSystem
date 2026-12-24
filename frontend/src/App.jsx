@@ -43,6 +43,8 @@ const MyPayslips = lazy(() =>
 const MyLeaveRequests = lazy(() =>
   import("./components/leave-requests/MyLeaveRequests"),
 );
+// Staff self-service: add / view own Saudi Arabia documents (Iqama, passport ...).
+const MySaudiDocuments = lazy(() => import("./components/saudi-documents/MySaudiDocuments"));
 const MyResignation = lazy(() => import("./components/resign/Myresignation"));
 const ResignationRequests = lazy(() =>
   import("./components/resign/ResignationRequests"),
@@ -259,6 +261,7 @@ function App() {
                   </StaffOnlyRoute>
                 }
               />
+              <Route path="my-documents" element={<MySaudiDocuments />} />
               <Route path="my-resignation" element={<MyResignation />} />
               {/* Admin: view every staff member's resignation requests
                   (including ones submitted from the mobile app) and

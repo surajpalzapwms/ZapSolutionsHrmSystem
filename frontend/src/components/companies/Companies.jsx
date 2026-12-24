@@ -25,6 +25,10 @@ import {
   ChevronDown,
   LogOut,
   Wifi,
+  Eye,
+  EyeOff,
+  KeyRound,
+  User as UserIcon,
 } from "lucide-react";
 import "flag-icons/css/flag-icons.min.css";
 import Modal from "../common/Modal";
@@ -41,7 +45,7 @@ import {
 import { loadBrandFromServer, resetBrand } from "../../utils/brand";
 import { mergeCountries, countryNameOf } from "../../utils/countries";
 import { showToast } from "../../utils/toast";
-import { confirmDialog } from "../../utils/confirmationDialog";
+import { confirmDialog, confirmCompanyDelete } from "../../utils/confirmationDialog";
 
 const confirmAction = async (opts) => (await confirmDialog(opts)).isConfirmed;
 
@@ -496,6 +500,136 @@ function AdminsModal({ company, onClose, onChanged }) {
   );
 }
 
+// ── Logins (username + password) ──────────────────────────────────────────
+// The super admin sees every login of every company here. Passwords come from
+// GET /api/company/credentials (the encrypted copy kept when a password is set).
+const copyText = async (text, what) => {
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast("success", `${what} copied`);
+  } catch {
+    showToast("error", "Could not copy");
+  }
+};
+
+const PENDING_HINT = "Saved automatically the next time this user logs in or changes the password";
+
+// One username / password pair with show-hide and copy buttons.
+function CredRow({ label, value, secret, pending }) {
+  const [shown, setShown] = useState(false);
+  const text = pending ? "Not saved yet" : value || "—";
+  return (
+    <div className="flex items-center gap-1.5 min-w-0 text-xs">
+      <span className="w-[4.2rem] shrink-0 text-gray-400">{label}</span>
+      <span
+        className={`min-w-0 flex-1 truncate font-mono ${pending ? "italic text-amber-600" : "text-gray-800"}`}
+        title={pending ? PENDING_HINT : secret && !shown ? undefined : value}
+      >
+        {secret && !pending && !shown ? "••••••••" : text}
+      </span>
+      {secret && !pending && value && (
+        <button type="button" onClick={() => setShown((v) => !v)} className="p-0.5 text-gray-400 hover:text-gray-700" title={shown ? "Hide" : "Show"}>
+          {shown ? <EyeOff size={13} /> : <Eye size={13} />}
+        </button>
+      )}
+      {!pending && value && (
+        <button type="button" onClick={() => copyText(value, label)} className="p-0.5 text-gray-400 hover:text-gray-700" title={`Copy ${label.toLowerCase()}`}>
+          <Copy size={12} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+// Shown on each company card: the company admin's login + a link to everyone's.
+function CredStrip({ logins, onAll }) {
+  const admin = (logins || []).find((l) => l.scope === "company");
+  return (
+    <div className="rounded-lg border border-blue-100 bg-blue-50/50 px-3 py-2 space-y-1">
+      <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-blue-700">
+        <span className="inline-flex items-center gap-1"><KeyRound size={12} /> Admin login</span>
+        <button type="button" onClick={onAll} className="normal-case font-medium text-blue-700 hover:underline">
+          All logins ({(logins || []).length})
+        </button>
+      </div>
+      {admin ? (
+        <>
+          <CredRow label="Username" value={admin.username} />
+          <CredRow label="Password" value={admin.password} secret pending={admin.passwordStatus === "pending"} />
+        </>
+      ) : (
+        <div className="text-xs text-gray-500">No admin yet — send the invite link.</div>
+      )}
+    </div>
+  );
+}
+
+const LOGIN_GROUPS = [
+  ["company", "Company admin"],
+  ["branch", "Branch admins"],
+  ["staff", "Staff"],
+];
+
+function LoginsModal({ company, logins, onClose }) {
+  const [q, setQ] = useState("");
+  const needle = q.trim().toLowerCase();
+  const match = (l) =>
+    !needle || [l.name, l.username, l.staffId, l.branchName].some((v) => String(v || "").toLowerCase().includes(needle));
+  const copyAll = () => {
+    const lines = (logins || [])
+      .filter((l) => l.passwordStatus === "ok")
+      .map((l) => `${l.name || ""}\t${l.username}\t${l.password}`);
+    copyText(["Name\tUsername\tPassword", ...lines].join("\n"), "All logins");
+  };
+  return (
+    <Modal isOpen onClose={onClose} size="max-w-3xl" title={`Logins — ${company.name}`}>
+      <div className="space-y-4">
+        <div className="flex items-center gap-2">
+          <div className="relative flex-1">
+            <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+            <input className={`${inputCls} pl-9`} placeholder="Search name, username or staff ID" value={q} onChange={(e) => setQ(e.target.value)} />
+          </div>
+          <button type="button" onClick={copyAll} className="shrink-0 inline-flex items-center gap-1 px-3 py-2 text-sm rounded-lg border border-gray-300 hover:bg-gray-50">
+            <Copy size={14} /> Copy all
+          </button>
+        </div>
+        {LOGIN_GROUPS.map(([scope, title]) => {
+          const rows = (logins || []).filter((l) => l.scope === scope && match(l));
+          if (!rows.length) return null;
+          return (
+            <div key={scope}>
+              <div className="text-xs font-semibold text-gray-500 uppercase mb-1">{title} ({rows.length})</div>
+              <ul className="divide-y divide-gray-100 rounded-lg border border-gray-200">
+                {rows.map((l) => (
+                  <li key={l._id} className="px-4 py-2.5 space-y-1">
+                    <div className="flex items-center gap-2 text-sm">
+                      <UserIcon size={14} className="text-gray-400 shrink-0" />
+                      <span className="font-medium text-gray-800 truncate">{l.name || l.username}</span>
+                      {l.staffId && <span className="text-xs text-gray-400">{l.staffId}</span>}
+                      {l.branchName && <span className="text-xs text-gray-400">· {l.branchName}</span>}
+                      {!l.isActive && <span className="text-[10px] font-semibold uppercase rounded bg-gray-200 text-gray-600 px-1.5 py-0.5">Inactive</span>}
+                    </div>
+                    <div className="grid sm:grid-cols-2 gap-x-4 gap-y-1 pl-6">
+                      <CredRow label="Username" value={l.username} />
+                      <CredRow label="Password" value={l.password} secret pending={l.passwordStatus === "pending"} />
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          );
+        })}
+        {!(logins || []).length && <p className="text-sm text-gray-500">This company has no logins yet.</p>}
+        {(logins || []).some((l) => l.passwordStatus === "pending") && (
+          <p className="text-xs text-amber-600">
+            “Not saved yet” = an older login. Its password appears here after that user logs in or changes it once.
+          </p>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
 // ── Page ──────────────────────────────────────────────────────────────────
 export default function Companies() {
   const navigate = useNavigate();
@@ -505,6 +639,8 @@ export default function Companies() {
   const [countryFilter, setCountryFilter] = useState("");
   const [editing, setEditing] = useState(null); // company | {} for new
   const [adminsOf, setAdminsOf] = useState(null);
+  const [creds, setCreds] = useState({}); // companyId -> logins[]
+  const [loginsOf, setLoginsOf] = useState(null);
   const [createdInvite, setCreatedInvite] = useState(null); // { company, token, expiresAt } right after "Add company"
   const selectedId = getSelectedCompany()?._id;
 
@@ -513,6 +649,15 @@ export default function Companies() {
       const res = await companyService.list();
       setRows(res.data?.data || []);
       setCountries(mergeCountries(res.data?.countries || []));
+      // Logins load separately; the cards still work if this fails.
+      companyService
+        .credentials()
+        .then((r) => {
+          const by = {};
+          (r.data?.data || []).forEach((l) => (by[l.company] = [...(by[l.company] || []), l]));
+          setCreds(by);
+        })
+        .catch(() => setCreds({}));
     } catch (err) {
       setRows([]);
       showToast("error", errMsg(err, "Could not load companies"));
@@ -555,16 +700,21 @@ export default function Companies() {
   };
 
   const remove = async (c) => {
-    const ok = await confirmAction({
-      title: `Delete ${c.name}?`,
-      text: "Only a company without staff or logins can be deleted.",
-      confirmButtonText: "Delete",
-    });
-    if (!ok) return;
+    // First ask the server how much data goes with the company, so the
+    // confirmation shows exactly what will be deleted.
+    let counts = {};
+    try {
+      const res = await companyService.deletePreview(c._id);
+      counts = res.data?.data?.counts || {};
+    } catch (err) {
+      return showToast("error", errMsg(err, "Could not check the company's data"));
+    }
+    const result = await confirmCompanyDelete({ name: c.name, counts });
+    if (!result.isConfirmed) return;
     try {
       await companyService.remove(c._id);
       if (selectedId === c._id) clearSelectedCompany();
-      showToast("success", "Company deleted");
+      showToast("success", "Company and all its data deleted");
       load();
     } catch (err) {
       showToast("error", errMsg(err, "Could not delete the company"));
@@ -712,6 +862,8 @@ export default function Companies() {
                   </div>
                 </div>
 
+                <CredStrip logins={creds[c._id]} onAll={() => setLoginsOf(c)} />
+
                 <div className="grid grid-cols-3 gap-2 text-center">
                   <div className="rounded-lg bg-gray-50 py-2">
                     <div className="text-lg font-bold text-gray-800">{c.staffCount}</div>
@@ -751,8 +903,8 @@ export default function Companies() {
                   <button type="button" title={c.isActive ? "Deactivate" : "Activate"} onClick={() => toggleActive(c)} className="p-2 rounded-lg border border-gray-300">
                     <Power size={16} className={c.isActive ? "text-emerald-600" : "text-gray-400"} />
                   </button>
-                  {!c.isOwner && c.staffCount === 0 && c.adminCount === 0 && (
-                    <button type="button" title="Delete" onClick={() => remove(c)} className="p-2 rounded-lg border border-gray-300 text-red-600">
+                  {!c.isOwner && (
+                    <button type="button" title="Delete company and all its data" onClick={() => remove(c)} className="p-2 rounded-lg border border-gray-300 text-red-600">
                       <Trash2 size={16} />
                     </button>
                   )}
@@ -782,6 +934,7 @@ export default function Companies() {
           }}
         />
       )}
+      {loginsOf && <LoginsModal company={loginsOf} logins={creds[loginsOf._id]} onClose={() => setLoginsOf(null)} />}
       {adminsOf && <AdminsModal company={adminsOf} onClose={() => setAdminsOf(null)} onChanged={load} />}
       {createdInvite && (
         <Modal isOpen onClose={() => setCreatedInvite(null)} size="max-w-xl" title={`${createdInvite.company.name} created`}>

@@ -6,7 +6,7 @@
 //                                       country and gives its admin a one-time
 //                                       invite link; activates / deactivates,
 //                                       picks tabs, sets plan limits, deletes
-//                                       empty ones. The super admin can NOT
+//                                       a company with ALL its data. The super admin can NOT
 //                                       edit a client company's profile, logo
 //                                       or data. Inside the OWNER company
 //                                       (ZAP Solutionz) the super admin can
@@ -34,9 +34,11 @@ import {
 } from "../services/companyRegistry.js";
 import { getRegisteredCompany, listRegisteredCompanies } from "../utils/companyContext.js";
 import { clearAuthUserCache } from "../middleware/auth.js";
+import { decryptPassword } from "../utils/passwordVault.js";
 import AdminInvite from "../models/AdminInvite.js";
 import Branch from "../models/Branch.js";
 import { findCompanyAdmin } from "../services/adminRules.js";
+import { previewCompanyPurge, purgeCompany } from "../services/companyPurge.js";
 import { issueInvite, listInvites, revokeInvite, inviteShape, InviteError } from "../services/adminInvites.js";
 import {
   TAB_TREE,
@@ -809,38 +811,44 @@ export const cancelCompanyAdminInvite = async (req, res) => {
   }
 };
 
-// DELETE /api/company/:id — only a company with no staff and no logins.
+// GET /api/company/:id/delete-preview  (super admin)
+// How much data DELETE /api/company/:id would remove — for the confirm dialog.
+export const previewDeleteCompany = async (req, res) => {
+  try {
+    const preview = await previewCompanyPurge(req.params.id);
+    if (!preview) return bad(res, "Company not found", 404);
+    if (isOwnerCompany(preview.company)) return bad(res, "The owner company cannot be deleted", 400);
+    res.json({ success: true, data: preview });
+  } catch (err) {
+    console.error("previewDeleteCompany failed:", err.message);
+    bad(res, "Could not check the company's data", 500);
+  }
+};
+
+// DELETE /api/company/:id — deletes the company AND all of its data
+// (staff, logins, attendance, leaves, payroll, branches, holidays, documents...).
+// This cannot be undone. The owner company can never be deleted.
 export const deleteCompany = async (req, res) => {
   try {
-    const result = await runUnscoped(async () => {
-      const company = await Company.findById(req.params.id).lean();
-      if (!company) return { notFound: true };
-      if (isOwnerCompany(company)) return { owner: true };
-      const [staff, users] = await Promise.all([
-        Staff.countDocuments({ company: company._id }),
-        User.countDocuments({ company: company._id }),
-      ]);
-      if (staff || users) return { staff, users };
-      await OfficeNetwork.deleteMany({ company: company._id });
-      await AdminInvite.deleteMany({ company: company._id });
-      await Branch.deleteMany({ company: company._id });
-      await Company.deleteOne({ _id: company._id });
-      return { ok: true };
-    });
-    if (result.notFound) return bad(res, "Company not found", 404);
-    if (result.owner) return bad(res, "The owner company cannot be deleted", 400);
-    if (!result.ok) {
-      return bad(
-        res,
-        `This company still has ${result.staff} staff and ${result.users} logins. Deactivate it instead, or remove its data first.`,
-        409,
-      );
-    }
+    const company = await runUnscoped(() => Company.findById(req.params.id).lean());
+    if (!company) return bad(res, "Company not found", 404);
+    if (isOwnerCompany(company)) return bad(res, "The owner company cannot be deleted", 400);
+
+    const { counts, total } = await purgeCompany(company._id);
+
+    clearAuthUserCache(); // deleted logins must stop working immediately
     await reloadCompanyRegistry();
     await reloadOfficeNetworks();
-    res.json({ success: true, message: "Company deleted" });
-  } catch {
-    bad(res, "Could not delete company", 500);
+    res.json({
+      success: true,
+      message: `Company "${company.name}" and all its data were deleted`,
+      deleted: { total, counts },
+    });
+  } catch (err) {
+    console.error("deleteCompany failed:", err.message);
+    // Safe to retry: the company record is removed last, so a half-finished
+    // delete leaves the company in place and the next attempt finishes the job.
+    bad(res, "Could not delete the company completely. Please try again.", 500);
   }
 };
 
@@ -891,5 +899,62 @@ export const createCompanyLoginLink = async (req, res) => {
   } catch (err) {
     console.error("createCompanyLoginLink failed:", err.message);
     bad(res, "Could not make the login link", 500);
+  }
+};
+
+
+// GET /api/company/credentials  (super admin)
+// Every login (company admin, branch admins, staff) of EVERY company with the
+// username and the password as it was typed, so the Companies page can show
+// them company-wise. The password comes from the AES-GCM copy kept by
+// utils/passwordVault (login itself still checks the bcrypt hash).
+//   passwordStatus "ok"      -> `password` is filled in
+//   passwordStatus "pending" -> only the one-way hash exists (older account);
+//                               the copy is saved automatically the next time
+//                               that user logs in or changes the password.
+export const listCompanyCredentials = async (req, res) => {
+  try {
+    const { users, staff, branches } = await runUnscoped(async () => {
+      const [users, staff, branches] = await Promise.all([
+        User.find({ company: { $ne: null }, role: { $in: ["admin", "user"] } })
+          .select("+passwordEncrypted name firstName lastName email role isActive branch company lastLogin createdAt")
+          .sort({ createdAt: 1 })
+          .lean(),
+        Staff.find({ email: { $exists: true, $nin: [null, ""] } })
+          .select("+passwordEncrypted staffName staffId email company status")
+          .lean(),
+        Branch.find().select("name").lean(),
+      ]);
+      return { users, staff, branches };
+    });
+
+    const emailKey = (company, email) => `${company}:${String(email || "").toLowerCase().trim()}`;
+    const staffBy = new Map(staff.map((s) => [emailKey(s.company, s.email), s]));
+    const branchName = new Map(branches.map((b) => [String(b._id), b.name]));
+
+    const data = users.map((u) => {
+      const st = staffBy.get(emailKey(u.company, u.email));
+      const password = decryptPassword(u.passwordEncrypted) || decryptPassword(st?.passwordEncrypted) || null;
+      return {
+        _id: u._id,
+        company: u.company,
+        name: u.name || [u.firstName, u.lastName].filter(Boolean).join(" ") || st?.staffName || "",
+        role: u.role,
+        scope: u.role === "admin" ? (u.branch ? "branch" : "company") : "staff",
+        branchName: u.branch ? branchName.get(String(u.branch)) || "" : "",
+        username: u.email,
+        staffId: st?.staffId || "",
+        password,
+        passwordStatus: password ? "ok" : "pending",
+        isActive: u.isActive !== false,
+        lastLogin: u.lastLogin || null,
+      };
+    });
+
+    res.set("Cache-Control", "no-store");
+    res.json({ success: true, data });
+  } catch (err) {
+    console.error("listCompanyCredentials failed:", err.message);
+    bad(res, "Could not load the logins", 500);
   }
 };

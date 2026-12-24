@@ -61,6 +61,20 @@ export const verifyDocumentSignature = (docId, e, s) => {
   return safeEqual(s, sign(`doc:${docId}:${exp}`));
 };
 
+/** Relative, short-lived URL of the front / back photo of a Saudi document. */
+export const saudiFileUrlFor = (doc, side) => {
+  if (!doc?._id || !["front", "back"].includes(side)) return null;
+  const id = String(doc._id);
+  const e = Math.floor(Date.now() / 1000) + DOC_LINK_TTL_SECONDS;
+  return `/api/documents/saudi-file/${id}/${side}?e=${e}&s=${sign(`saudi:${id}:${side}:${e}`)}`;
+};
+
+export const verifySaudiFileSignature = (docId, side, e, s) => {
+  const exp = Number(e);
+  if (!["front", "back"].includes(side) || !Number.isFinite(exp) || exp < Date.now() / 1000) return false;
+  return safeEqual(s, sign(`saudi:${docId}:${side}:${exp}`));
+};
+
 /** Adds `photoUrl` to a plain staff object (or each one in an array). */
 export const withPhotoUrl = (staff) => {
   if (Array.isArray(staff)) return staff.map(withPhotoUrl);

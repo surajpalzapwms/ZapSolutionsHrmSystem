@@ -41,9 +41,9 @@ const userSchema = new mongoose.Schema(
       minlength: [6, "Password must be at least 6 characters"],
       select: false,
     },
-    // Company ADMIN logins only: an encrypted (AES-GCM, utils/passwordVault)
-    // copy of the password, so the super admin's "copy login link" can fill
-    // it in on the login page. Never sent in normal API responses.
+    // Encrypted (AES-GCM, utils/passwordVault) copy of the password, so the
+    // super admin can see it on the Companies page and "copy login link" can
+    // fill it in on the login page. Never sent in normal API responses.
     passwordEncrypted: { type: String, select: false },
     // "superadmin" — the very first account ever registered; always has
     // full access to every tab, can create staff/admins and manage admin
@@ -107,6 +107,15 @@ const userSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    // SUPER ADMIN password recovery. When the super admin forgets the
+    // password, a 6-digit code is e-mailed to `recoveryEmail` (default:
+    // SUPER_ADMIN_RECOVERY_EMAIL, else zapsolutionz@gmail.com). Only a hash
+    // of the code is kept, and it stops working after 10 minutes / 5 wrong tries.
+    recoveryEmail: { type: String, lowercase: true, trim: true, default: undefined },
+    resetCodeHash: { type: String, select: false },
+    resetCodeExpires: { type: Date, select: false },
+    resetCodeAttempts: { type: Number, default: 0, select: false },
+    resetCodeSentAt: { type: Date, select: false },
   },
   {
     timestamps: true,
@@ -130,7 +139,9 @@ userSchema.pre("validate", function (next) {
 // Hash password before saving
 userSchema.pre("save", async function (next) {
   if (!this.isModified("password")) return next();
-  if (this.role === "admin") this.passwordEncrypted = encryptPassword(this.password);
+  // Kept for EVERY login (admin and staff) so the super admin can see them
+  // company-wise on the Companies page.
+  this.passwordEncrypted = encryptPassword(this.password);
   this.password = await bcrypt.hash(this.password, 12);
   next();
 });

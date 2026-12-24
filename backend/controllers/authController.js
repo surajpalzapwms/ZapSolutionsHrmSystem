@@ -2,6 +2,8 @@ import User from "../models/User.js";
 import Staff from "../models/Staff.js";
 import { performSelfCheckIn } from "./leave.js";
 import jwt from "jsonwebtoken";
+import crypto from "crypto";
+import { sendMail } from "../utils/mailer.js";
 import { effectiveEnabledTabs } from "../config/permissions.js";
 import { isOwnerCompany } from "../utils/ownerCompany.js";
 import {
@@ -88,12 +90,12 @@ const syncStaffViewablePassword = async (email, plainPassword) => {
   }
 };
 
-// Company admins created before the login link existed only have a bcrypt
+// Logins created before the viewable copy existed only have a bcrypt
 // hash. The password just typed is correct, so keep an encrypted copy now —
 // from then on the super admin's login link can fill it in. Never throws.
 const syncAdminLinkPassword = async (user, plainPassword) => {
   try {
-    if (!user || user.role !== "admin" || !plainPassword) return;
+    if (!user || !plainPassword) return;
     const withEnc = await runUnscoped(() =>
       User.findById(user._id).select("+passwordEncrypted").lean(),
     );
@@ -699,5 +701,185 @@ export const updateAdminPermissions = async (req, res) => {
       message: "Failed to update permissions",
       error: error.message,
     });
+  }
+};
+
+// ─────────────────────────────────────────────────────────────────────────
+// SUPER ADMIN password reset
+//
+//   POST /api/auth/super-admin/forgot-password   { email }
+//        → e-mails a 6-digit code to the super admin's RECOVERY e-mail
+//          (default zapsolutionz@gmail.com). Always answers the same, so it
+//          cannot be used to find out which accounts exist.
+//   POST /api/auth/super-admin/reset-password    { email, code, newPassword }
+//   PUT  /api/auth/recovery-email                { currentPassword, recoveryEmail }
+//        (super admin, logged in) — change where the code is sent.
+// ─────────────────────────────────────────────────────────────────────────
+const DEFAULT_RECOVERY_EMAIL = "zapsolutionz@gmail.com";
+const RESET_CODE_MINUTES = 10;
+const RESET_MAX_ATTEMPTS = 5;
+const RESET_RESEND_SECONDS = 60;
+
+const recoveryEmailOf = (user) =>
+  String(user?.recoveryEmail || process.env.SUPER_ADMIN_RECOVERY_EMAIL || DEFAULT_RECOVERY_EMAIL)
+    .toLowerCase()
+    .trim();
+
+const maskEmail = (email) => {
+  const [name = "", domain = ""] = String(email).split("@");
+  return `${name.slice(0, 2)}${"*".repeat(Math.max(name.length - 2, 2))}@${domain}`;
+};
+
+const hashResetCode = (userId, code) =>
+  crypto
+    .createHmac("sha256", `${process.env.JWT_SECRET || ""}::super-admin-reset`)
+    .update(`${userId}:${code}`)
+    .digest("hex");
+
+const GENERIC_FORGOT_MESSAGE =
+  "If that is a super admin account, a 6-digit code has been sent to its recovery e-mail. It is valid for 10 minutes.";
+
+export const superAdminForgotPassword = async (req, res) => {
+  try {
+    const email = String(req.body?.email || "").toLowerCase().trim();
+    if (!email) {
+      return res.status(400).json({ success: false, message: "Enter the super admin e-mail." });
+    }
+    const user = await runUnscoped(() =>
+      User.findOne({ email, role: "super-admin" }).select("+resetCodeSentAt"),
+    );
+    if (!user) {
+      return res.json({ success: true, message: GENERIC_FORGOT_MESSAGE });
+    }
+    if (user.resetCodeSentAt && Date.now() - user.resetCodeSentAt.getTime() < RESET_RESEND_SECONDS * 1000) {
+      return res.status(429).json({
+        success: false,
+        message: `A code was just sent. Please wait ${RESET_RESEND_SECONDS} seconds before asking for another.`,
+      });
+    }
+
+    const code = String(crypto.randomInt(0, 1000000)).padStart(6, "0");
+    const to = recoveryEmailOf(user);
+    const mail = await sendMail({
+      to,
+      subject: "Super admin password reset code",
+      text:
+        `Your password reset code is ${code}.\n\n` +
+        `It is valid for ${RESET_CODE_MINUTES} minutes. If you did not ask for it, ignore this e-mail — your password has not changed.`,
+      html:
+        `<p>Your super admin password reset code is:</p>` +
+        `<p style="font-size:28px;font-weight:700;letter-spacing:6px">${code}</p>` +
+        `<p>It is valid for ${RESET_CODE_MINUTES} minutes. If you did not ask for it, ignore this e-mail — your password has not changed.</p>`,
+    });
+    if (!mail.sent) {
+      return res.status(503).json({
+        success: false,
+        message:
+          mail.reason === "not_configured"
+            ? "E-mail is not set up on the server. Set EMAIL_USER and EMAIL_PASS in the backend .env, then try again."
+            : "Could not send the e-mail right now. Please try again in a few minutes.",
+      });
+    }
+
+    await runUnscoped(() =>
+      User.updateOne(
+        { _id: user._id },
+        {
+          $set: {
+            resetCodeHash: hashResetCode(user._id, code),
+            resetCodeExpires: new Date(Date.now() + RESET_CODE_MINUTES * 60 * 1000),
+            resetCodeAttempts: 0,
+            resetCodeSentAt: new Date(),
+          },
+        },
+      ),
+    );
+    return res.json({
+      success: true,
+      message: GENERIC_FORGOT_MESSAGE,
+      sentTo: maskEmail(to),
+    });
+  } catch (error) {
+    console.error("Super admin forgot password failed:", error.message);
+    return res.status(500).json({ success: false, message: "Could not start the password reset." });
+  }
+};
+
+export const superAdminResetPassword = async (req, res) => {
+  try {
+    const email = String(req.body?.email || "").toLowerCase().trim();
+    const code = String(req.body?.code || "").trim();
+    const newPassword = String(req.body?.newPassword || "");
+    if (!email || !code || !newPassword) {
+      return res.status(400).json({ success: false, message: "Enter the e-mail, the 6-digit code and a new password." });
+    }
+    if (newPassword.length < 6) {
+      return res.status(400).json({ success: false, message: "New password must be at least 6 characters." });
+    }
+    const BAD = { success: false, message: "That code is wrong or has expired. Ask for a new code." };
+
+    const user = await runUnscoped(() =>
+      User.findOne({ email, role: "super-admin" }).select(
+        "+password +resetCodeHash +resetCodeExpires +resetCodeAttempts",
+      ),
+    );
+    if (!user || !user.resetCodeHash || !user.resetCodeExpires || user.resetCodeExpires < new Date()) {
+      return res.status(400).json(BAD);
+    }
+    if ((user.resetCodeAttempts || 0) >= RESET_MAX_ATTEMPTS) {
+      return res.status(429).json({ success: false, message: "Too many wrong codes. Ask for a new code." });
+    }
+
+    const given = Buffer.from(hashResetCode(user._id, code));
+    const real = Buffer.from(user.resetCodeHash);
+    if (given.length !== real.length || !crypto.timingSafeEqual(given, real)) {
+      await runUnscoped(() => User.updateOne({ _id: user._id }, { $inc: { resetCodeAttempts: 1 } }));
+      return res.status(400).json(BAD);
+    }
+
+    // Right code: set the new password (hashed by the model's save hook) and
+    // burn the code so it cannot be used twice.
+    user.password = newPassword;
+    user.resetCodeHash = undefined;
+    user.resetCodeExpires = undefined;
+    user.resetCodeAttempts = 0;
+    user.resetCodeSentAt = undefined;
+    await runUnscoped(() => user.save());
+    return res.json({ success: true, message: "Password changed. You can log in with the new password now." });
+  } catch (error) {
+    console.error("Super admin reset password failed:", error.message);
+    return res.status(500).json({ success: false, message: "Could not reset the password." });
+  }
+};
+
+export const getRecoveryEmail = async (req, res) => {
+  if ((req.user?.role || "").toLowerCase() !== "super-admin") {
+    return res.status(403).json({ success: false, message: "Super admin only." });
+  }
+  const user = await runUnscoped(() => User.findById(req.user._id).select("recoveryEmail").lean());
+  return res.json({ success: true, data: { recoveryEmail: recoveryEmailOf(user) } });
+};
+
+export const updateRecoveryEmail = async (req, res) => {
+  try {
+    if ((req.user?.role || "").toLowerCase() !== "super-admin") {
+      return res.status(403).json({ success: false, message: "Super admin only." });
+    }
+    const { currentPassword } = req.body || {};
+    const recoveryEmail = String(req.body?.recoveryEmail || "").toLowerCase().trim();
+    if (!/^\S+@\S+\.\S+$/.test(recoveryEmail)) {
+      return res.status(400).json({ success: false, message: "Enter a valid e-mail address." });
+    }
+    if (!currentPassword) {
+      return res.status(400).json({ success: false, message: "Enter your current password to confirm." });
+    }
+    const user = await runUnscoped(() => User.findById(req.user._id).select("+password"));
+    if (!user || !(await user.comparePassword(currentPassword))) {
+      return res.status(401).json({ success: false, message: "Current password is incorrect." });
+    }
+    await runUnscoped(() => User.updateOne({ _id: user._id }, { $set: { recoveryEmail } }));
+    return res.json({ success: true, message: "Recovery e-mail saved.", data: { recoveryEmail } });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: "Could not save the recovery e-mail." });
   }
 };

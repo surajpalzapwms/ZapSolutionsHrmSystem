@@ -396,10 +396,16 @@ const createDayOffChecker = (saturdayRule, calendarHolidayKeys = null) => {
 const getOutstandingAdvances = async (employeeId, periodEnd, session) => {
   const cutoff = new Date(periodEnd);
   cutoff.setHours(23, 59, 59, 999);
+  const period = `${cutoff.getFullYear()}-${String(cutoff.getMonth() + 1).padStart(2, "0")}`;
   const advances = await StaffAdvance.find({
     employeeId,
     status: { $in: ["pending", "approved"] },
-    date: { $lte: cutoff },
+    // Normal advances: given on or before this month. Advances with a chosen
+    // recovery month: from that month onwards, whenever the money was given.
+    $or: [
+      { recoverPeriod: null, date: { $lte: cutoff } },
+      { recoverPeriod: { $lte: period } },
+    ],
   })
     .sort({ date: 1, createdAt: 1 })
     .session(session);
@@ -417,6 +423,152 @@ const sumOutstanding = (advances) =>
       0,
     ),
   );
+
+// ── Extra money paid above the salary -> staff advance ──────────────────
+// Splits payment rows into the part that pays the salary (up to `limit`)
+// and the extra. The extra is trimmed from the latest rows.
+const splitExcess = (entries, limit) => {
+  const excess = toFixedAmount(Math.max(0, sumPayments(entries) - limit));
+  if (excess <= 0.01) return { entries, excess: 0 };
+  let cut = excess;
+  const kept = entries.map((p) => ({ ...p }));
+  for (let i = kept.length - 1; i >= 0 && cut > 0; i--) {
+    const take = Math.min(kept[i].amount, cut);
+    kept[i].amount = toFixedAmount(kept[i].amount - take);
+    cut = toFixedAmount(cut - take);
+  }
+  return { entries: kept.filter((p) => p.amount > 0), excess };
+};
+
+// Month used when the admin doesn't choose one: the first month after the
+// paid month that has no payroll yet (Feb -> Mar; extra in Mar -> Apr).
+const nextFreePeriod = async (employeeId, period, session) => {
+  let next = getNextPeriod(period);
+  while (await Payroll.findOne({ employeeId, period: next }).session(session)) {
+    next = getNextPeriod(next);
+  }
+  return next;
+};
+
+const assertRecoveryPeriod = async (employeeId, period, recoverPeriod, session) => {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(recoverPeriod || "")) {
+    throw new Error(
+      "Payment is more than the salary due — choose the month to deduct the extra amount from",
+    );
+  }
+  const taken = await Payroll.findOne({ employeeId, period: recoverPeriod }).session(session);
+  if (recoverPeriod === period || taken) {
+    throw new Error(
+      `${recoverPeriod} already has a payroll — choose a month whose payroll is not created yet`,
+    );
+  }
+};
+
+const createExcessAdvance = async ({ payroll, amount, recoverPeriod, date, session }) => {
+  if (recoverPeriod) {
+    await assertRecoveryPeriod(payroll.employeeId, payroll.period, recoverPeriod, session);
+  } else {
+    recoverPeriod = await nextFreePeriod(payroll.employeeId, payroll.period, session);
+  }
+  const staff = await Staff.findById(payroll.employeeId).select("staffName").session(session);
+  const [advance] = await StaffAdvance.create(
+    [
+      {
+        employeeId: payroll.employeeId,
+        employeeName: staff?.staffName || "Staff",
+        amount,
+        date: date || new Date(),
+        reason: `Extra paid with ${payroll.period} salary — deduct from ${recoverPeriod}`,
+        status: "pending",
+        recoverPeriod,
+        sourcePayrollId: payroll._id,
+        sourceAccount: payroll.sourceAccount?.accountId ? payroll.sourceAccount : undefined,
+      },
+    ],
+    { session },
+  );
+  payroll.excessAdvance = { advanceId: advance._id, amount, recoverPeriod };
+};
+
+const findExcessAdvance = (payroll, session) =>
+  payroll.excessAdvance?.advanceId
+    ? StaffAdvance.findById(payroll.excessAdvance.advanceId).session(session)
+    : null;
+
+// Once next month's payroll carried this month's balance, it must go first.
+const findCarriedInto = (payroll, session) =>
+  Payroll.findOne({
+    employeeId: payroll.employeeId,
+    period: getNextPeriod(payroll.period),
+    enabled: { $ne: false },
+    previousPendingAmount: { $gt: 0 },
+  })
+    .select("period")
+    .session(session);
+
+// Corrects wrongly entered payments: replaces the whole list with `rows`
+// (the amounts actually handed over) and keeps the account in step.
+const replacePaymentEntries = async (payroll, rows, recoverPeriod, method, session) => {
+  if (await findCarriedInto(payroll, session)) {
+    throw new Error(
+      "This month's balance is already in next month's payroll — delete that payroll first",
+    );
+  }
+  const { entries, excess } = splitExcess(normalizePaymentEntries(rows), payroll.totalPayable);
+  const paid = sumPayments(entries);
+  const oldAdvance = await findExcessAdvance(payroll, session);
+  const oldExcess = oldAdvance ? oldAdvance.amount : 0;
+  const nextPeriod = recoverPeriod || oldAdvance?.recoverPeriod;
+  const keepAdvance =
+    oldAdvance &&
+    toFixedAmount(oldExcess) === excess &&
+    oldAdvance.recoverPeriod === nextPeriod;
+
+  const difference = toFixedAmount(paid + excess - (payroll.paidAmount || 0) - oldExcess);
+  if (difference !== 0 && payroll.sourceAccount?.accountId) {
+    const account = await Account.findById(payroll.sourceAccount.accountId).session(session);
+    if (account) {
+      if (difference > 0 && account.totalAmount < difference) {
+        throw new Error(`Insufficient balance in ${account.name}`);
+      }
+      account.totalAmount = toExactAmount(account.totalAmount - difference);
+      await account.save({ session });
+    }
+  }
+
+  if (!keepAdvance) {
+    if (oldAdvance) {
+      if (oldAdvance.repaidAmount > 0) {
+        throw new Error(
+          "The extra amount is already being deducted in another payroll — delete that payroll first",
+        );
+      }
+      await oldAdvance.deleteOne({ session });
+    }
+    payroll.excessAdvance = undefined;
+    if (excess > 0) {
+      await createExcessAdvance({
+        payroll,
+        amount: excess,
+        recoverPeriod: nextPeriod,
+        date: entries.at(-1)?.date,
+        session,
+      });
+    }
+  }
+
+  payroll.payments = entries.map((p) => ({
+    amount: p.amount,
+    date: p.date,
+    method: method || payroll.paymentMethod,
+    accountName: payroll.sourceAccount?.accountName,
+    note: p.note,
+  }));
+  payroll.paidAmount = paid;
+  payroll.pendingAmount = toFixedAmount(Math.max(0, payroll.totalPayable - paid));
+  payroll.status = payroll.pendingAmount <= 0 ? "paid" : paid > 0 ? "partial" : "pending";
+  payroll.paymentDate = entries.at(-1)?.date || null;
+};
 
 // Applies `amount` of recovery across the advances (oldest first) and
 // returns the [{ advanceId, amount }] breakdown stored on the payroll so it
@@ -928,6 +1080,11 @@ const calculateSalary = async (
   const advanceBalanceAfter = toExactAmount(
     Math.max(0, outstandingAdvance - advanceDeduction),
   );
+  // What the admin scheduled for this month (pre-filled on the form).
+  const scheduledAdvanceDeduction = Math.min(
+    sumOutstanding(advances.filter((a) => a.recoverPeriod)),
+    maxAdvanceDeduction,
+  );
   const finalSalary = Math.max(0, netSalary - advanceDeduction);
 
   // Any unpaid balance from last period's payroll rolls forward
@@ -971,6 +1128,7 @@ const calculateSalary = async (
     advances,
     outstandingAdvance,
     maxAdvanceDeduction,
+    scheduledAdvanceDeduction,
     advanceDeduction,
     advanceDeductionRequested: requestedAdvance,
     advanceDeductionCapped,
@@ -2095,6 +2253,7 @@ export const previewPayroll = async (req, res) => {
       // much is still owed and the most that can be taken this month.
       outstandingAdvance: toFixedAmount(salaryData.outstandingAdvance),
       maxAdvanceDeduction: toFixedAmount(salaryData.maxAdvanceDeduction),
+      scheduledAdvanceDeduction: toFixedAmount(salaryData.scheduledAdvanceDeduction),
       advanceDeduction: toFixedAmount(salaryData.advanceDeduction),
       advanceBalanceAfter: toFixedAmount(salaryData.advanceBalanceAfter),
       finalSalary: toFixedAmount(salaryData.finalSalary),
@@ -2144,6 +2303,8 @@ export const createPayroll = async (req, res) => {
       advanceDeduction = 0,
       // optional — date the pending (unpaid) part is expected to be paid
       pendingDate = null,
+      // month to deduct any extra (above salary) payment from
+      excessRecoveryPeriod,
     } = req.body;
 
     if (
@@ -2243,7 +2404,10 @@ export const createPayroll = async (req, res) => {
 
     // Date-wise payments (preferred): paidAmount = sum of the rows, each
     // row keeps its own Paid On date.
-    const paymentEntries = normalizePaymentEntries(paymentRows);
+    const { entries: paymentEntries, excess } = splitExcess(
+      normalizePaymentEntries(paymentRows),
+      totalPayable,
+    );
     const hasPaymentRows = Array.isArray(paymentRows);
 
     // Partial payment support: paidAmount defaults to the full amount owed,
@@ -2251,11 +2415,6 @@ export const createPayroll = async (req, res) => {
     let paidAmountValue;
     if (hasPaymentRows) {
       paidAmountValue = sumPayments(paymentEntries);
-      if (paidAmountValue > totalPayable + 0.01) {
-        throw new Error(
-          `Payments add up to ${paidAmountValue.toLocaleString()} but only ${totalPayable.toLocaleString()} is payable for this month`,
-        );
-      }
       paidAmountValue = Math.min(paidAmountValue, totalPayable);
     } else {
       paidAmountValue =
@@ -2271,15 +2430,14 @@ export const createPayroll = async (req, res) => {
 
     // If a source account is provided, withdraw the amount actually paid
     let sourceAccountData = null;
-    if (sourceAccountId && paidAmountValue > 0) {
+    const moneyOut = toFixedAmount(paidAmountValue + excess);
+    if (sourceAccountId && moneyOut > 0) {
       const account = await Account.findById(sourceAccountId).session(session);
       if (!account) throw new Error("Source account not found");
-      if (account.totalAmount < paidAmountValue) {
+      if (account.totalAmount < moneyOut) {
         throw new Error(`Insufficient balance in ${account.name}`);
       }
-      account.totalAmount = toExactAmount(
-        account.totalAmount - paidAmountValue,
-      );
+      account.totalAmount = toExactAmount(account.totalAmount - moneyOut);
       await account.save({ session });
       sourceAccountData = { accountId: account._id, accountName: account.name };
     }
@@ -2366,6 +2524,16 @@ export const createPayroll = async (req, res) => {
       },
     });
 
+    if (excess > 0) {
+      await createExcessAdvance({
+        payroll,
+        amount: excess,
+        recoverPeriod: excessRecoveryPeriod,
+        date: paymentEntries.at(-1)?.date,
+        session,
+      });
+    }
+
     await payroll.save({ session });
     await session.commitTransaction();
 
@@ -2419,6 +2587,9 @@ export const updatePayroll = async (req, res) => {
       pendingDate,
       // optional note stored with an additional payment ("2nd part", etc.)
       paymentNote,
+      // corrected list of ALL payments (fixes a wrong entry)
+      replacePayments,
+      excessRecoveryPeriod,
     } = req.body;
     const payroll = await Payroll.findById(req.params.id).session(session);
 
@@ -2506,19 +2677,31 @@ export const updatePayroll = async (req, res) => {
       additionalPayment !== "";
     const hasPaymentList =
       Array.isArray(additionalPayments) && additionalPayments.length > 0;
-    if (hasPaymentList || hasSinglePayment) {
-      const newEntries = hasPaymentList
+    if (Array.isArray(replacePayments)) {
+      await replacePaymentEntries(
+        payroll,
+        replacePayments,
+        excessRecoveryPeriod,
+        paymentMethod,
+        session,
+      );
+    } else if (hasPaymentList || hasSinglePayment) {
+      let newEntries = hasPaymentList
         ? normalizePaymentEntries(additionalPayments)
         : normalizePaymentEntries([
             { amount: additionalPayment, date: paymentDate, note: paymentNote },
           ]);
       let amount = sumPayments(newEntries);
       const pendingNow = toFixedAmount(payroll.pendingAmount || 0);
-      if (amount > pendingNow + 0.01) {
-        throw new Error(
-          `Payments add up to ${amount.toLocaleString()} but only ${pendingNow.toLocaleString()} is left to pay for this month`,
-        );
+      const split = splitExcess(newEntries, pendingNow);
+      newEntries = split.entries;
+      amount = sumPayments(newEntries);
+      if (split.excess > 0 && payroll.excessAdvance?.advanceId) {
+        throw new Error("Use 'Correct payments' to change the extra amount on this payroll");
       }
+      const excessDate = hasPaymentList
+        ? additionalPayments.at(-1)?.date
+        : paymentDate;
       amount = Math.min(amount, pendingNow);
 
       // Once next month's payroll exists, this month's unpaid balance has
@@ -2540,15 +2723,16 @@ export const updatePayroll = async (req, res) => {
         }
       }
 
-      if (amount > 0) {
+      const moneyOut = toFixedAmount(amount + split.excess);
+      if (moneyOut > 0) {
         if (sourceAccountId) {
           const account =
             await Account.findById(sourceAccountId).session(session);
           if (!account) throw new Error("Source account not found");
-          if (account.totalAmount < amount) {
+          if (account.totalAmount < moneyOut) {
             throw new Error(`Insufficient balance in ${account.name}`);
           }
-          account.totalAmount = toExactAmount(account.totalAmount - amount);
+          account.totalAmount = toExactAmount(account.totalAmount - moneyOut);
           await account.save({ session });
           payroll.sourceAccount = {
             accountId: account._id,
@@ -2578,6 +2762,15 @@ export const updatePayroll = async (req, res) => {
           ? payroll.payments[payroll.payments.length - 1].date
           : null;
         payroll.paymentDate = lastPaidOn || new Date();
+        if (split.excess > 0) {
+          await createExcessAdvance({
+            payroll,
+            amount: split.excess,
+            recoverPeriod: excessRecoveryPeriod,
+            date: excessDate ? new Date(excessDate) : new Date(),
+            session,
+          });
+        }
       }
     } else if (status) {
       payroll.status = status;
@@ -2793,14 +2986,27 @@ export const deletePayroll = async (req, res) => {
       });
     }
 
+    if (await findCarriedInto(payroll, session)) {
+      throw new Error(
+        "This month's balance is in next month's payroll — delete that payroll first",
+      );
+    }
+    const excessAdvance = await findExcessAdvance(payroll, session);
+    if (excessAdvance?.repaidAmount > 0) {
+      throw new Error(
+        "Extra money from this payroll is already deducted in another month — delete that payroll first",
+      );
+    }
+    const moneyBack = (payroll.paidAmount || 0) + (excessAdvance?.amount || 0);
+
     // Restore the source account balance for whatever was actually paid out
-    if (payroll.sourceAccount?.accountId && payroll.paidAmount > 0) {
+    if (payroll.sourceAccount?.accountId && moneyBack > 0) {
       const account = await Account.findById(
         payroll.sourceAccount.accountId,
       ).session(session);
       if (account) {
         account.totalAmount = toExactAmount(
-          account.totalAmount + payroll.paidAmount,
+          account.totalAmount + moneyBack,
         );
         await account.save({ session });
       }
@@ -2808,6 +3014,7 @@ export const deletePayroll = async (req, res) => {
 
     // Reverse any advance repayments this payroll had applied
     await reverseAdvanceRecovery(payroll.advances, session);
+    if (excessAdvance) await excessAdvance.deleteOne({ session });
 
     await Payroll.findByIdAndDelete(req.params.id).session(session);
 
@@ -2827,7 +3034,7 @@ export const deletePayroll = async (req, res) => {
     }
     res.status(500).json({
       success: false,
-      message: "Failed to delete payroll",
+      message: error.message || "Failed to delete payroll",
       error: error.message,
     });
   } finally {

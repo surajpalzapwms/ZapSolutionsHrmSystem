@@ -8,11 +8,41 @@ import { useSearch } from "../../../hooks/useSearch";
 import { showToast } from "../../../utils/toast";
 import { ITEMS_PER_PAGE } from "../../../utils/constants";
 import { getCurrentMonth } from "../../../utils/dateUtils";
+import { DATA_CHANGED_EVENT } from "../../../utils/api";
+
+// PERFORMANCE: the holiday list is the same on every visit, so it is kept
+// for the browser tab (shared by every screen using this hook) and only
+// re-read after a save anywhere in the app.
+let holidayCache = null;
+let holidayInFlight = null;
+if (typeof window !== "undefined") {
+  window.addEventListener(DATA_CHANGED_EVENT, () => {
+    holidayCache = null;
+    holidayInFlight = null;
+  });
+}
+const loadHolidays = () => {
+  if (holidayCache) return Promise.resolve(holidayCache);
+  if (!holidayInFlight) {
+    const p = holidayService
+      .getAll({ enabled: true })
+      .then((res) => {
+        const list = res.data?.holidays || res.data?.data || [];
+        if (holidayInFlight === p) holidayCache = list;
+        return list;
+      })
+      .finally(() => {
+        if (holidayInFlight === p) holidayInFlight = null;
+      });
+    holidayInFlight = p;
+  }
+  return holidayInFlight;
+};
 
 export const useAttendance = () => {
   const [attendance, setAttendance] = useState([]);
   const [leaves, setLeaves] = useState([]);
-  const [holidays, setHolidays] = useState([]);
+  const [holidays, setHolidays] = useState(() => holidayCache || []);
   const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState([]);
   const [monthFilter, setMonthFilter] = useState(getCurrentMonth());
@@ -52,8 +82,7 @@ export const useAttendance = () => {
   // so we fetch it once here rather than duplicating the call in each modal.
   const fetchHolidays = useCallback(async () => {
     try {
-      const res = await holidayService.getAll({ enabled: true });
-      setHolidays(res.data?.holidays || res.data?.data || []);
+      setHolidays(await loadHolidays());
     } catch (err) {
       // Non-fatal: forms fall back to only blocking Sundays if this fails.
       console.error("Failed to load holidays for attendance/leave forms:", err);

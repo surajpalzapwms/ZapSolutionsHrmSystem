@@ -9,6 +9,7 @@ import Spinner from "../common/Spinner";
 import { documentService, fileUrl, readFileForUpload } from "../../services/documentService";
 import { formatDateToDDMMMYYYY } from "../../utils/dateUtils";
 import { showToast } from "../../utils/toast";
+import { useIsSaudiCompany } from "../../utils/saudi";
 
 const MAX_BYTES = 8 * 1024 * 1024;
 
@@ -19,6 +20,7 @@ const initials = (name = "") => {
 };
 
 const StaffDocumentsSection = ({ staffId, staffName, onPhotoChanged }) => {
+  const isSaudi = useIsSaudiCompany();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(null);
@@ -63,7 +65,7 @@ const StaffDocumentsSection = ({ staffId, staffName, onPhotoChanged }) => {
     if (type === "aadhaar" || type === "pan") {
       number =
         window.prompt(
-          type === "pan" ? "PAN number (optional, e.g. ABCDE1234F)" : "Aadhaar number (optional, 12 digits)",
+          `${(data?.documents?.find((d) => d.type === type)?.label || (type === "pan" ? "PAN" : "Aadhaar")).replace(" (earlier upload)", "")} number (optional)`,
           data?.documents?.find((d) => d.type === type)?.number || "",
         ) || "";
     }
@@ -98,7 +100,15 @@ const StaffDocumentsSection = ({ staffId, staffName, onPhotoChanged }) => {
 
   const docs = data?.documents || [];
   const photo = docs.find((d) => d.type === "photo");
-  const others = docs.filter((d) => d.type !== "photo");
+  // Saudi Arabia: Iqama / passport now live in the "Saudi Arabia Documents"
+  // section (with dates and both sides). Keep an older single-file upload
+  // visible so nothing is lost, but hide the empty old slots.
+  const LEGACY = ["aadhaar", "pan"];
+  const others = docs
+    .filter((d) => d.type !== "photo" && !(isSaudi && LEGACY.includes(d.type) && !d.uploaded))
+    .map((d) =>
+      isSaudi && LEGACY.includes(d.type) ? { ...d, label: `${d.label} (earlier upload)` } : d,
+    );
 
   return (
     <div>
